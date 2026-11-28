@@ -118,6 +118,7 @@ test('Explicit test-only native invoke fixture renders measured branching peers 
   for (const viewport of [{ name: 'desktop', width: 1120, height: 840 }, { name: 'minimum-window', width: 880, height: 680 }, { name: 'mobile-browser', width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
     if (viewport.width <= 760) await page.getByRole('button', { name: 'Apply candidate', exact: true }).scrollIntoViewIfNeeded();
+    else await expect(page.getByRole('button', { name: 'Disconnect', exact: true })).toBeInViewport();
     await expect(page.getByRole('button', { name: 'Apply candidate', exact: true })).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const accessibility = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();

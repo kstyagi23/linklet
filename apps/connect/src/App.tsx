@@ -293,13 +293,14 @@ export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {})
   return <div className="connect-page"><div className="connect-window">
     <header className="connect-header">
       <div className="connect-header-brand"><Brand product="Connect" /><div className="connect-workspace"><Badge tone={simulation ? 'warning' : 'neutral'}><Icon name="devices" />{bridge.preview ? 'Development preview' : 'Desktop workspace'}</Badge></div></div>
-      <div className="connect-header-actions"><Button variant="ghost" onClick={refresh} busy={loading} disabled={!bridge.available || busy}><Icon name="refresh" />Refresh</Button>{authenticated && <Button variant="ghost" onClick={logout} busy={busy}><Icon name="logout" />Sign out</Button>}</div>
+      <div className="connect-header-actions"><Button variant="ghost" onClick={refresh} busy={loading} disabled={!bridge.available || busy}><Icon name="refresh" />Refresh</Button>{bridge.available && status && (active.length > 0 || status.state !== 'disconnected' || status.operation_pending) && <Button variant="danger" onClick={disconnect} disabled={busy || !!serviceError} busy={busy}><Icon name="power" />Disconnect</Button>}{authenticated && <Button variant="ghost" onClick={logout} busy={busy}><Icon name="logout" />Sign out</Button>}</div>
     </header>
     {simulation && <div className="preview-banner" role="status"><Icon name="warning" />{bridge.preview ? 'Explicit development preview. Fixtures only; no daemon, credentials, tunnel, or native networking.' : 'The service is using a simulation adapter. No real tunnel has been activated.'}</div>}
     <main className="connect-layout">
       <section className={`connection-panel ${status && (!authenticated || !status.device) ? 'connection-panel-onboarding' : ''}`} aria-label="Connection and account" tabIndex={0}>
         <div className={`connection-overview ${!bridge.available || serviceError ? 'connection-unavailable' : simulation ? 'connection-simulation' : `connection-${state?.tone ?? 'neutral'}`}`}>
           <div className="connection-heading"><div className="connection-kicker"><span className="eyebrow">Your Connection</span><span className="connection-signal" aria-hidden="true" /></div><h1>{stateLabel}</h1><p>{!bridge.available ? 'This browser cannot access the privileged background service. Use the installed desktop application.' : serviceError ? serviceError : simulation ? 'You can inspect selection behavior here. No connected state or latency is fabricated.' : state?.description ?? 'The desktop bridge is checking the independent background service.'}</p></div>
+          {localError && <div className="local-operation-error"><Notice tone="error" title="Local Operation Not Confirmed">{localError}</Notice></div>}
           <LiveNetworkFlow nodes={flowNodes} links={flowLinks} availability={flowAvailability} description={flowDescription} sampleLabel={simulation ? 'No native traffic samples in simulation.' : sample ? `Sampled ${formatTime(sample.sampled_at)}` : undefined} compact className="connect-live-flow" />
           {telemetryError && trafficEnabled && <p className="traffic-sampling-error" role="status">{telemetryError}</p>}
         </div>
@@ -317,9 +318,7 @@ export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {})
             </>}
           </> : null}
         </div>
-        {localError && <div className="local-operation-error"><Notice tone="error" title="Local Operation Not Confirmed">{localError}</Notice></div>}
         {bridge.available && status && <div className="local-service-actions">
-          {(active.length > 0 || status.state !== 'disconnected' || status.operation_pending) && <Button variant="danger" onClick={disconnect} disabled={busy || !!serviceError} busy={busy}><Icon name="power" />Disconnect</Button>}
           <Button variant="ghost" className="diagnostic-button" onClick={getDiagnostics} disabled={busy || !!serviceError}><Icon name="audit" />View diagnostics</Button>
         </div>}
         <div className="connection-trust"><Icon name="shield" /><p>Credentials and private keys stay in the background service. Connect sends approved configuration selections, never raw networking plans.</p></div>

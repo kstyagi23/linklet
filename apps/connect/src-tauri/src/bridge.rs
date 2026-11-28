@@ -166,9 +166,17 @@ pub struct PublicCatalog {
 struct PublicVpn {
     id: String,
     name: String,
+    #[serde(deserialize_with = "null_to_empty_string")]
     country_code: String,
+    #[serde(deserialize_with = "null_to_empty_string")]
     city: String,
     configurations: Vec<PublicConfiguration>,
+}
+
+fn null_to_empty_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -695,6 +703,51 @@ mod tests {
             "signed_plan",
         ] {
             assert!(!serialized.contains(forbidden));
+        }
+    }
+
+    #[test]
+    fn catalog_null_geography_preserves_public_strings_and_filters_unknown_fields() {
+        let id = Uuid::from_u128(31).to_string();
+        for (country_code, city, expected_country, expected_city) in [
+            (json!(null), json!(null), "", ""),
+            (json!(null), json!("Seattle"), "", "Seattle"),
+            (json!("US"), json!(null), "US", ""),
+            (json!("US"), json!("Seattle"), "US", "Seattle"),
+        ] {
+            let mut catalog: PublicCatalog = serde_json::from_value(json!({
+                "vpns": [{
+                    "id": id, "name": "VPN", "country_code": country_code,
+                    "city": city, "configurations": [], "public_key": "should-never-cross"
+                }]
+            }))
+            .unwrap();
+            catalog.validate().unwrap();
+            assert_eq!(
+                serde_json::to_value(&catalog).unwrap(),
+                json!({"vpns": [{
+                    "id": id, "name": "VPN", "country_code": expected_country,
+                    "city": expected_city, "configurations": []
+                }]})
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_geography_still_rejects_other_types_and_missing_fields() {
+        let catalog = json!({"vpns": [{
+            "id": Uuid::from_u128(31).to_string(), "name": "VPN",
+            "country_code": "US", "city": "Seattle", "configurations": []
+        }]});
+        for field in ["country_code", "city"] {
+            for invalid in [json!(42), json!(true), json!([]), json!({})] {
+                let mut value = catalog.clone();
+                value["vpns"][0][field] = invalid;
+                assert!(serde_json::from_value::<PublicCatalog>(value).is_err());
+            }
+            let mut missing = catalog.clone();
+            missing["vpns"][0].as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<PublicCatalog>(missing).is_err());
         }
     }
 

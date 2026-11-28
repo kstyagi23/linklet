@@ -205,6 +205,7 @@
   .connect-header .brand-product { padding-left: 10px; margin-left: 0; letter-spacing: .08em; }
   .connect-workspace { display: none; }
   .connect-header-actions { gap: 4px; margin-left: auto; }
+  .connect-header-actions { flex-wrap: wrap; }
   .connect-header-actions .button { padding: 8px; }
   .connect-layout { display: flex; flex-direction: column; gap: 18px; flex: none; margin-top: 20px; }
   .connection-panel { overflow: visible; padding: 0; }
