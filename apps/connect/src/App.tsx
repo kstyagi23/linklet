@@ -1,5 +1,6 @@
 import { startTransition, useDeferredValue, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { Badge, Brand, Button, countryName, EmptyState, formatTime, Icon, MeshIllustration, Notice, safeMessage } from '@linklet/ui';
+import { Badge, Brand, Button, countryName, EmptyState, formatTime, formatTrafficBytes, Icon, LiveNetworkFlow, Notice, safeMessage, trafficRates } from '@linklet/ui';
+import type { FlowLink, FlowNode, TrafficSample } from '@linklet/ui';
 import { BridgeError, createDesktopBridge, publicErrorMessage } from './bridge';
 import { createPreviewBridge } from './preview';
 import { LoginForm, EnrollForm } from './AccountForms';
@@ -18,6 +19,29 @@ const states: Record<Status['state'], { label: string; description: string; tone
   worker_unavailable: { label: 'Worker unavailable', description: 'A required worker could not acknowledge this plan. The candidate has not been activated.', tone: 'warning' },
   failed: { label: 'Connection failed', description: 'The local service could not apply the connection. Review the error and diagnostics.', tone: 'danger' },
 };
+
+function sameTrafficContext(left: Status | null, right: Status | null) {
+  return !!left && !!right && left.authenticated === right.authenticated && left.simulation === right.simulation
+    && left.device?.id === right.device?.id && left.device?.status === right.device?.status
+    && left.plan_id === right.plan_id && sameSelection(left.selected_configurations, right.selected_configurations);
+}
+
+function utcTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/.test(value) && Number.isFinite(Date.parse(value));
+}
+
+function validTrafficSample(sample: TrafficSample | null | undefined, context: Status): sample is TrafficSample {
+  return !!sample && sample.schema_version === 1 && !!context.plan_id && sample.plan_id === context.plan_id
+    && typeof sample.counter_epoch === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(sample.counter_epoch)
+    && utcTimestamp(sample.sampled_at) && Number.isSafeInteger(sample.sample_tick_ms) && sample.sample_tick_ms >= 0
+    && Array.isArray(sample.peers) && sample.peers.every(peer => !!peer && typeof peer.vpn_id === 'string' && !!peer.vpn_id
+      && (peer.last_handshake_at === null || utcTimestamp(peer.last_handshake_at))
+      && typeof peer.rx_bytes === 'string' && typeof peer.tx_bytes === 'string'
+      && formatTrafficBytes(peer.rx_bytes) !== 'Not measured' && formatTrafficBytes(peer.tx_bytes) !== 'Not measured')
+    && new Set(sample.peers.map(peer => peer.vpn_id)).size === sample.peers.length;
+}
+
+type Telemetry = { context: Status; sample: TrafficSample | null; previous: TrafficSample | null; peers: DiagnosticsData['peers']; receivedAt: number };
 
 export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {}) {
   const [bridge] = useState(() => providedBridge ?? (import.meta.env.DEV && import.meta.env.VITE_CONNECT_PREVIEW === 'true' ? createPreviewBridge() : createDesktopBridge()));
@@ -39,32 +63,105 @@ export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {})
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsData | null>(null);
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
+  const [telemetryError, setTelemetryError] = useState('');
+  const [visible, setVisible] = useState(() => !document.hidden);
+  const [clock, setClock] = useState(Date.now);
+  const diagnosticsRead = useRef<{ version: number; context: Status | null; promise: Promise<DiagnosticsData> } | null>(null);
+  const pollInFlight = useRef(false);
+  const statusReadRequired = useRef(false);
+  const telemetryRetry = useRef({ failures: 0, at: 0 });
+
+  function clearTelemetry() {
+    setTelemetry(null); setTelemetryError('');
+    telemetryRetry.current = { failures: 0, at: 0 }; statusReadRequired.current = false;
+  }
+
+  function readDiagnostics() {
+    if (diagnosticsRead.current) return diagnosticsRead.current;
+    const read = { version: generation.current, context: statusRef.current, promise: bridge.diagnostics() };
+    diagnosticsRead.current = read;
+    const release = () => { if (diagnosticsRead.current === read) diagnosticsRead.current = null; };
+    void read.promise.then(release, release);
+    return read;
+  }
 
   function acceptStatus(next: Status, syncDraft = false) {
     const previous = statusRef.current;
+    if (!sameTrafficContext(previous, next)) clearTelemetry();
     statusRef.current = next;
     setStatus(next);
     setDraft(current => syncDraft || !previous || sameSelection(current, previous.selected_configurations) ? [...next.selected_configurations] : current);
   }
 
   const poll = useEffectEvent(async () => {
-    if (busyRef.current) return;
+    if (busyRef.current || document.hidden) return;
     const version = generation.current;
+    const current = statusRef.current;
+    const sampleTraffic = current?.authenticated && current.device?.status === 'approved' && !bridge.preview && !current.simulation
+      && !statusReadRequired.current && Date.now() >= telemetryRetry.current.at;
     try {
-      const next = await bridge.status();
-      if (version !== generation.current) return;
-      acceptStatus(next); setServiceError('');
-    } catch (error) { if (version === generation.current) setServiceError(safeMessage(error)); }
+      if (!sampleTraffic) {
+        const next = await bridge.status();
+        if (version !== generation.current || document.hidden) return;
+        acceptStatus(next); setServiceError(''); statusReadRequired.current = false;
+        return;
+      }
+      const read = readDiagnostics();
+      if (read.version !== version || !sameTrafficContext(read.context, current)) return;
+      const data = await read.promise;
+      if (version !== generation.current || document.hidden || statusRef.current !== current || busyRef.current) return;
+      // A diagnostic snapshot must not move a newer identity or applied selection backwards.
+      if (!sameTrafficContext(current, data.status) || (data.traffic && data.traffic.plan_id !== data.status.plan_id)) {
+        clearTelemetry(); statusReadRequired.current = true;
+        setTelemetryError('Traffic snapshot changed. Waiting for current applied status.');
+        return;
+      }
+      acceptStatus(data.status); setServiceError('');
+      const receivedAt = Date.now();
+      const sample = validTrafficSample(data.traffic, data.status) ? { ...data.traffic, received_at: new Date(receivedAt).toISOString() } : null;
+      setTelemetry(previous => ({ context: data.status, sample, previous: sample && sameTrafficContext(previous?.context ?? null, data.status) ? previous?.sample ?? null : null, peers: data.peers, receivedAt }));
+      setClock(receivedAt);
+      setTelemetryError(data.traffic && !sample ? 'Traffic sample could not be validated. Rates are not measured.' : '');
+      telemetryRetry.current = { failures: 0, at: 0 };
+    } catch (error) {
+      if (version !== generation.current || document.hidden) return;
+      if (sampleTraffic) {
+        setTelemetryError(safeMessage(error));
+        const failures = Math.min(telemetryRetry.current.failures + 1, 4);
+        telemetryRetry.current = { failures, at: Date.now() + Math.min(4000 * 2 ** failures, 60000) };
+      } else setServiceError(safeMessage(error));
+    }
     finally { if (version === generation.current) setLoading(false); }
   });
 
   useEffect(() => {
     if (!bridge.available) return;
-    let cancelled = false; let timer: ReturnType<typeof setTimeout>;
-    async function tick() { if (cancelled) return; await poll(); if (!cancelled) timer = setTimeout(tick, 4000); }
+    let cancelled = false; let timer: ReturnType<typeof setTimeout> | undefined;
+    async function tick() {
+      clearTimeout(timer);
+      if (cancelled || document.hidden) return;
+      if (!pollInFlight.current) {
+        pollInFlight.current = true;
+        try { await poll(); } finally { pollInFlight.current = false; }
+      }
+      if (!cancelled && !document.hidden) { clearTimeout(timer); timer = setTimeout(tick, 4000); }
+    }
+    function visibilityChanged() {
+      setVisible(!document.hidden); setClock(Date.now()); clearTimeout(timer);
+      if (!document.hidden) void tick();
+    }
+    document.addEventListener('visibilitychange', visibilityChanged);
     void tick();
-    return () => { cancelled = true; clearTimeout(timer); generation.current += 1; };
+    return () => { cancelled = true; clearTimeout(timer); document.removeEventListener('visibilitychange', visibilityChanged); generation.current += 1; };
   }, [bridge]);
+
+  const hasTelemetry = telemetry !== null;
+  useEffect(() => {
+    if (!hasTelemetry || !visible) return;
+    const timer = setInterval(() => setClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasTelemetry, visible]);
 
   const authenticated = status?.authenticated ?? false;
   const deviceId = status?.device?.id;
@@ -91,6 +188,7 @@ export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {})
   async function run(operation: () => Promise<Status>, message: string, syncDraft = false) {
     if (busyRef.current) throw new BridgeError('operation_pending');
     busyRef.current = true; generation.current += 1;
+    clearTelemetry();
     setBusy(true); setActionError(''); setLocalError(''); setServerConflicts([]); setNotice('');
     try {
       const next = await operation(); acceptStatus(next, syncDraft); setServiceError(''); setNotice(message);
@@ -120,9 +218,24 @@ export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {})
 
   async function getDiagnostics() {
     if (busyRef.current) return;
+    const version = generation.current;
+    const read = readDiagnostics();
+    if (read.version !== version || !sameTrafficContext(read.context, statusRef.current)) {
+      setTelemetryError('An earlier diagnostics read is still finishing. Local disconnect remains available.');
+      return;
+    }
     setBusy(true); busyRef.current = true; setLocalError('');
-    try { setDiagnostics(await bridge.diagnostics()); }
-    catch (error) { setLocalError(safeMessage(error)); }
+    try {
+      const data = await read.promise;
+      if (version !== generation.current || !sameTrafficContext(read.context, statusRef.current)) return;
+      if (!sameTrafficContext(statusRef.current, data.status) || (data.traffic && data.traffic.plan_id !== data.status.plan_id)) {
+        clearTelemetry(); statusReadRequired.current = true;
+        setTelemetryError('Traffic snapshot changed. Waiting for current applied status.');
+        return;
+      }
+      setDiagnostics(bridge.preview || data.status.simulation ? { ...data, peers: [], traffic: null, native_verified: false } : data);
+    }
+    catch (error) { if (version === generation.current) setLocalError(safeMessage(error)); }
     finally { setBusy(false); busyRef.current = false; }
   }
 
@@ -136,6 +249,40 @@ export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {})
   const stateLabel = !bridge.available ? 'Desktop bridge unavailable' : serviceError ? 'Service unavailable' : loading && !status ? 'Checking local service' : simulation ? 'Simulation: no tunnel' : state?.label ?? 'Status unavailable';
   const selectedVpnCount = catalog.vpns.filter(vpn => vpn.configurations.some(configuration => draft.includes(configuration.id))).length;
   const visibleVpns = catalog.vpns.filter(vpn => [vpn.name, vpn.city, countryName(vpn.country_code), ...vpn.configurations.map(configuration => configuration.name)].some(value => value.toLowerCase().includes(deferredQuery.trim().toLowerCase())));
+  const trafficEnabled = bridge.available && !simulation && authenticated && deviceStatus === 'approved';
+  const currentTelemetry = trafficEnabled && sameTrafficContext(telemetry?.context ?? null, status) ? telemetry : null;
+  const sample = currentTelemetry?.sample ?? null;
+  const fresh = !!sample && visible && !telemetryError && !serviceError && clock >= Date.parse(sample.sampled_at)
+    && clock - Date.parse(sample.sampled_at) <= 30000 && clock >= currentTelemetry!.receivedAt && clock - currentTelemetry!.receivedAt <= 30000;
+  const rates = sample ? trafficRates(currentTelemetry?.previous ?? null, sample) : new Map();
+  const flowNodes: FlowNode[] = [];
+  const flowLinks: FlowLink[] = [];
+  if (trafficEnabled) {
+    const peers = new Map((sample?.peers ?? currentTelemetry?.peers ?? []).filter(peer => peer && typeof peer.vpn_id === 'string' && peer.vpn_id).map(peer => [peer.vpn_id, peer]));
+    const appliedVpns = catalog.vpns.filter(vpn => vpn.configurations.some(configuration => active.includes(configuration.id)));
+    const vpnIds = new Set([...peers.keys(), ...appliedVpns.map(vpn => vpn.id)]);
+    if (vpnIds.size) flowNodes.push({ id: 'desktop', label: 'This Desktop', detail: status?.device?.name, kind: 'device' });
+    for (const vpnId of vpnIds) {
+      const peer = peers.get(vpnId);
+      const vpn = catalog.vpns.find(item => item.id === vpnId);
+      const rxBytes = peer && formatTrafficBytes(peer.rx_bytes) !== 'Not measured' ? String(peer.rx_bytes) : null;
+      const txBytes = peer && formatTrafficBytes(peer.tx_bytes) !== 'Not measured' ? String(peer.tx_bytes) : null;
+      const observed = !!peer && fresh;
+      flowNodes.push({ id: `vpn:${vpnId}`, label: vpn?.name ?? `VPN ${vpnId.slice(0, 8)}`, detail: peer ? sample ? 'Reported native peer' : 'Reported peer; timestamped sample unavailable' : 'Applied selection; traffic unmeasured', kind: 'vpn' });
+      flowLinks.push({ id: `peer:${vpnId}`, source: 'desktop', target: `vpn:${vpnId}`, state: observed ? 'observed' : sample && peer ? 'stale' : 'safe',
+        rxRate: observed ? rates.get(vpnId)?.rxRate ?? null : null, txRate: observed ? rates.get(vpnId)?.txRate ?? null : null,
+        rxBytes, txBytes, lastHandshakeAt: utcTimestamp(peer?.last_handshake_at) ? peer.last_handshake_at : null, sampledAt: sample && peer ? sample.sampled_at : null });
+    }
+  }
+  const flowAvailability = !bridge.available ? 'unavailable' : simulation ? 'simulation' : fresh ? 'live' : 'waiting';
+  const flowDescription = !bridge.available ? 'Traffic unavailable in this browser. The native desktop bridge is required.'
+    : simulation ? 'Traffic not measured in simulation'
+    : !visible ? 'Traffic sampling is paused while this application is hidden.'
+    : !trafficEnabled ? 'Traffic sampling starts after sign-in and explicit device approval.'
+    : telemetryError ? 'Traffic sampling unavailable. Last reported connection status is unchanged.'
+    : sample && !fresh ? 'Traffic sample is stale. Animation is paused until a fresh native sample arrives.'
+    : !sample ? 'Waiting for measured native peer samples. Applied selections are unmeasured.'
+    : 'Measured desktop-to-VPN peer traffic. These counters do not verify resource reachability.';
 
   return <div className="connect-page"><div className="connect-window">
     <header className="connect-header">
@@ -147,7 +294,8 @@ export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {})
       <section className={`connection-panel ${status && (!authenticated || !status.device) ? 'connection-panel-onboarding' : ''}`} aria-label="Connection and account" tabIndex={0}>
         <div className={`connection-overview ${!bridge.available || serviceError ? 'connection-unavailable' : simulation ? 'connection-simulation' : `connection-${state?.tone ?? 'neutral'}`}`}>
           <div className="connection-heading"><div className="connection-kicker"><span className="eyebrow">Your Connection</span><span className="connection-signal" aria-hidden="true" /></div><h1>{stateLabel}</h1><p>{!bridge.available ? 'This browser cannot access the privileged background service. Use the installed desktop application.' : serviceError ? serviceError : simulation ? 'You can inspect selection behavior here. No connected state or latency is fabricated.' : state?.description ?? 'The desktop bridge is checking the independent background service.'}</p></div>
-          <figure className="connection-illustration"><MeshIllustration className="connect-mesh" /><figcaption><span>Architectural illustration</span><span>Not live topology</span></figcaption></figure>
+          <LiveNetworkFlow nodes={flowNodes} links={flowLinks} availability={flowAvailability} description={flowDescription} sampleLabel={sample ? `Sampled ${formatTime(sample.sampled_at)}` : undefined} compact className="connect-live-flow" />
+          {telemetryError && trafficEnabled && <p className="traffic-sampling-error" role="status">{telemetryError}</p>}
         </div>
         <div className="connection-account">
           {!bridge.available ? <Notice title="Native Bridge Required">Windows, Linux, and macOS desktop only. The GUI never elevates or starts privileged networking, and this browser never fetches the IPC credential.</Notice> : serviceError && !status ? <Notice tone="error">Install and start the Linklet background service separately. This application cannot start it or repair privileged networking.</Notice> : loading && !status ? <div className="connect-loading" role="status"><span className="spinner" />Reading local service status</div> : status && !authenticated ? <LoginForm busy={busy} onLogin={input => run(() => bridge.login(input), 'Signed in. Device approval and catalog authorization are checked separately.')} /> : status && !status.device ? <EnrollForm busy={busy} onEnroll={name => run(() => bridge.enroll(name), 'Device registered. Wait for explicit administrator approval.')} /> : status?.device ? <>

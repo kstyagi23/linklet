@@ -20,7 +20,7 @@ export interface Resource { id: string; name: string; destination: string; proto
 export interface Configuration { id: string; name: string; resources: Resource[] }
 export interface Vpn { id: string; name: string; country_code: string; city: string; configurations: Configuration[] }
 export interface Catalog { vpns: Vpn[] }
-export interface Diagnostics { status: Status; peers: { vpn_id: string; last_handshake_at: string | null; rx_bytes: number | null; tx_bytes: number | null }[]; native_verified: boolean }
+export interface Diagnostics { status: Status; peers: { vpn_id: string; last_handshake_at: string | null; rx_bytes: number | null; tx_bytes: number | null }[]; native_verified: boolean; traffic?: TrafficSample | null }
 export interface LoginInput { email: string; password: string; totp_code?: string }
 export interface ConnectBridge {
   available: boolean;
@@ -34,3 +34,4 @@ export interface ConnectBridge {
   disconnect(): Promise<Status>;
   diagnostics(): Promise<Diagnostics>;
 }
+import type { TrafficSample } from '@linklet/ui';

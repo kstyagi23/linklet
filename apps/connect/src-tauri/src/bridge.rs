@@ -1,5 +1,5 @@
 use crate::protected_file::{self, FileError};
-use chrono::DateTime;
+use chrono::{DateTime, Datelike, FixedOffset, Utc};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Certificate, Client, Method};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -197,10 +197,58 @@ enum Protocol {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(try_from = "DiagnosticsResponse")]
 pub struct PublicDiagnostics {
     status: PublicStatus,
     peers: Vec<PublicPeer>,
     native_verified: bool,
+    traffic: Option<PublicTraffic>,
+}
+
+#[derive(Deserialize)]
+struct DiagnosticsResponse {
+    status: PublicStatus,
+    peers: Vec<PublicPeer>,
+    native_verified: bool,
+    #[serde(default)]
+    traffic: Option<serde_json::Value>,
+}
+
+impl TryFrom<DiagnosticsResponse> for PublicDiagnostics {
+    type Error = serde_json::Error;
+
+    fn try_from(response: DiagnosticsResponse) -> Result<Self, Self::Error> {
+        // Discard simulated measurements before parsing even a hostile traffic payload.
+        let traffic = if response.status.simulation {
+            None
+        } else {
+            response.traffic.map(serde_json::from_value).transpose()?
+        };
+        Ok(Self {
+            status: response.status,
+            peers: response.peers,
+            native_verified: response.native_verified,
+            traffic,
+        })
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct PublicTraffic {
+    schema_version: u32,
+    plan_id: String,
+    counter_epoch: String,
+    sampled_at: String,
+    sample_tick_ms: u64,
+    peers: Vec<PublicTrafficPeer>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PublicTrafficPeer {
+    vpn_id: String,
+    last_handshake_at: Option<String>,
+    rx_bytes: String,
+    tx_bytes: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -318,6 +366,58 @@ impl PublicResponse for PublicDiagnostics {
         }
         if self.status.simulation {
             self.native_verified = false;
+            self.traffic = None;
+        } else if let Some(traffic) = &self.traffic {
+            let plan_id = check_traffic_id(&traffic.plan_id)?;
+            check_traffic_id(&traffic.counter_epoch)?;
+            if traffic.schema_version != 1
+                || traffic.sample_tick_ms > 9_007_199_254_740_991
+                || traffic.peers.is_empty()
+                || traffic.peers.len() > 16
+                || self
+                    .status
+                    .plan_id
+                    .as_ref()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    != Some(plan_id)
+                || matches!(
+                    self.status.state,
+                    ConnectionState::Disconnected | ConnectionState::AuthorizationExpired
+                )
+            {
+                return Err(BridgeError::new("invalid_response"));
+            }
+            let sampled_at = check_traffic_time(&traffic.sampled_at)?;
+            let now = Utc::now();
+            let expires_at = self
+                .status
+                .expires_at
+                .as_ref()
+                .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
+                .ok_or_else(|| BridgeError::new("invalid_response"))?;
+            if sampled_at < now - chrono::Duration::seconds(30)
+                || sampled_at > now + chrono::Duration::seconds(5)
+                || expires_at <= sampled_at
+                || expires_at <= now
+            {
+                return Err(BridgeError::new("invalid_response"));
+            }
+            let mut ids = HashSet::new();
+            for peer in &traffic.peers {
+                if !ids.insert(check_traffic_id(&peer.vpn_id)?) {
+                    return Err(BridgeError::new("invalid_response"));
+                }
+                check_traffic_total(&peer.rx_bytes)?;
+                check_traffic_total(&peer.tx_bytes)?;
+                if let Some(time) = &peer.last_handshake_at {
+                    let time = check_traffic_time(time)?;
+                    if time > sampled_at + chrono::Duration::seconds(5)
+                        || time > now + chrono::Duration::seconds(5)
+                    {
+                        return Err(BridgeError::new("invalid_response"));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -332,6 +432,49 @@ fn check_time(value: &str) -> Result<(), BridgeError> {
     DateTime::parse_from_rfc3339(value)
         .map(|_| ())
         .map_err(|_| BridgeError::new("invalid_response"))
+}
+fn check_traffic_id(value: &str) -> Result<Uuid, BridgeError> {
+    if value.len() != 36 {
+        return Err(BridgeError::new("invalid_response"));
+    }
+    Uuid::parse_str(value).map_err(|_| BridgeError::new("invalid_response"))
+}
+fn check_traffic_time(value: &str) -> Result<DateTime<FixedOffset>, BridgeError> {
+    let local = value
+        .strip_suffix('Z')
+        .or_else(|| value.strip_suffix("+00:00"))
+        .ok_or_else(|| BridgeError::new("invalid_response"))?;
+    let (base, fraction) = local.split_once('.').unwrap_or((local, ""));
+    if base.len() != 19
+        || base.as_bytes().get(10) != Some(&b'T')
+        || (local.contains('.')
+            && (fraction.is_empty()
+                || fraction.len() > 9
+                || !fraction.bytes().all(|byte| byte.is_ascii_digit())))
+    {
+        return Err(BridgeError::new("invalid_response"));
+    }
+    let time = DateTime::parse_from_rfc3339(value)
+        .map_err(|_| BridgeError::new("invalid_response"))?;
+    if time.offset().local_minus_utc() != 0
+        || time.timestamp() < 0
+        || time.year() > 9999
+        || time.timestamp_subsec_nanos() >= 1_000_000_000
+    {
+        return Err(BridgeError::new("invalid_response"));
+    }
+    Ok(time)
+}
+fn check_traffic_total(value: &str) -> Result<(), BridgeError> {
+    if value.is_empty()
+        || value.len() > 20
+        || (value != "0" && value.starts_with('0'))
+        || !value.bytes().all(|byte| byte.is_ascii_digit())
+        || value.parse::<u64>().is_err()
+    {
+        return Err(BridgeError::new("invalid_response"));
+    }
+    Ok(())
 }
 fn clean_text(value: &mut String, limit: usize) {
     *value = value

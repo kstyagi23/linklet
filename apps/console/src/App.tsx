@@ -8,6 +8,7 @@ import { ConfirmChange, WorkerTokenDialog } from './MutationDialogs';
 import { CountHeader, Inventory, TableLoading } from './Inventory';
 import { Overview } from './Overview';
 import { MfaSetup } from './MfaSetup';
+import { NetworkActivityPanel } from './NetworkActivityPanel';
 import type { Collection, Entity, Identity, Overview as OverviewData, Section } from './types';
 
 const collections = sections.filter(section => section.id !== 'overview').map(section => section.id as Collection);
@@ -118,6 +119,16 @@ export function App({ client: providedClient }: { client?: ControlPlaneClient } 
     finally { setLoading(false); }
   }
 
+  async function activityPermissionLost() {
+    const version = sessionVersion.current;
+    setRecords({}); setOverview(null); setRefreshedAt(null);
+    setLoadError('Console authorization changed. Live telemetry and inventory have been cleared.');
+    try {
+      const current = await client.request<Identity>('/me');
+      if (version === sessionVersion.current) setIdentity(current);
+    } catch { /* Session expiry is handled by the client callback. */ }
+  }
+
   function navigate(next: Section) { startTransition(() => { setSection(next); setSearch(''); }); }
 
   async function save(payload: Record<string, unknown>) {
@@ -157,7 +168,7 @@ export function App({ client: providedClient }: { client?: ControlPlaneClient } 
         {notice && <div className="dismissible-notice"><Notice tone="success">{notice}</Notice><button className="icon-button" aria-label="Dismiss notification" onClick={() => setNotice('')}><Icon name="close" /></button></div>}
         {loadError && <div className="load-error"><Notice tone="error">{loadError}{refreshedAt && ' Displayed records are from the last successful refresh.'}</Notice></div>}
         {identity.role === 'auditor' && <div className="role-notice"><Notice>Auditor role: this workspace is read-only. Mutations are enforced by the control plane.</Notice></div>}
-        {section === 'overview' ? overview ? <Overview overview={overview} workers={records.workers ?? []} refreshedAt={refreshedAt} onNavigate={navigate} /> : loading ? <TableLoading /> : <EmptyState title="Overview unavailable" icon="overview">Refresh after the control plane is available. No health has been inferred or substituted.</EmptyState> : <>
+        {section === 'overview' ? overview ? <Overview overview={overview} workers={records.workers ?? []} refreshedAt={refreshedAt} onNavigate={navigate} activity={<NetworkActivityPanel key={`${identity.user.id}:${identity.organization_id}:${identity.role}`} client={client} refreshVersion={refreshVersion} onPermissionLost={() => void activityPermissionLost()} />} /> : loading ? <TableLoading /> : <EmptyState title="Overview unavailable" icon="overview">Refresh after the control plane is available. No health has been inferred or substituted.</EmptyState> : <>
           {section === 'workers' && <div className="role-notice"><Notice title="Contact is not connectivity">Applied/desired revisions describe worker reconciliation. A heartbeat or active credential does not prove a tunnel is reachable. Revoked credentials cannot be reactivated.</Notice></div>}
           {section === 'policies' && <div className="role-notice"><Notice title="Deny Takes Precedence">An allow does not override a matching deny. Profile attachments and policy scope remain separate, and default traffic is denied.</Notice></div>}
           {section === 'devices' && <div className="role-notice"><Notice>Devices register from Linklet Connect. Keys remain on the desktop; this UI cannot upload private keys or generate raw tunnel plans.</Notice></div>}

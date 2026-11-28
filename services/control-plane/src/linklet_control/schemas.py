@@ -2,7 +2,7 @@ import base64
 import ipaddress
 import re
 import unicodedata
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Generic, Literal, TypeVar
 from uuid import UUID
 
@@ -703,21 +703,20 @@ class TrafficSample(Strict):
             raise ValueError("Traffic observations cannot contain duplicate VPNs")
         if any(
             peer.last_handshake_at is not None
-            and peer.last_handshake_at.timestamp()
-            > self.sampled_at.timestamp() + TRAFFIC_CLOCK_SKEW_SECONDS
+            and peer.last_handshake_at
+            > self.sampled_at + timedelta(seconds=TRAFFIC_CLOCK_SKEW_SECONDS)
             for peer in self.peers
         ):
             raise ValueError("A handshake cannot be after its observation window")
         return self
 
     def recent_at(self, now: float) -> bool:
+        latest = datetime.fromtimestamp(now + TRAFFIC_CLOCK_SKEW_SECONDS, UTC)
         return (
-            now - TRAFFIC_MAX_AGE_SECONDS
-            <= self.sampled_at.timestamp()
-            <= now + TRAFFIC_CLOCK_SKEW_SECONDS
+            datetime.fromtimestamp(now - TRAFFIC_MAX_AGE_SECONDS, UTC) <= self.sampled_at <= latest
             and all(
                 peer.last_handshake_at is None
-                or peer.last_handshake_at.timestamp() <= now + TRAFFIC_CLOCK_SKEW_SECONDS
+                or peer.last_handshake_at <= latest
                 for peer in self.peers
             )
         )
@@ -729,9 +728,9 @@ class TrafficSampleWithReceivedAt(TrafficSample):
     def recent_at(self, now: float) -> bool:
         return (
             super().recent_at(now)
-            and now - TRAFFIC_MAX_AGE_SECONDS <= self.received_at.timestamp() <= now
-            and self.sampled_at.timestamp()
-            <= self.received_at.timestamp() + TRAFFIC_CLOCK_SKEW_SECONDS
+            and datetime.fromtimestamp(now - TRAFFIC_MAX_AGE_SECONDS, UTC)
+            <= self.received_at <= datetime.fromtimestamp(now, UTC)
+            and self.sampled_at <= self.received_at + timedelta(seconds=TRAFFIC_CLOCK_SKEW_SECONDS)
         )
 
 

@@ -167,4 +167,18 @@ svg { flex-shrink: 0; }
 .live-flow-compact .live-flow-footer { padding: 12px 17px; }
 @keyframes flow-travel { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; } }
-@media (max-width: 560px) { .form-grid { grid-template-columns: 1fr; } .modal { padding: 20px; } h1 { font-size: 30px; } }
+@media (max-width: 560px) {
+  .form-grid { grid-template-columns: 1fr; }
+  .modal { padding: 20px; }
+  h1 { font-size: 30px; }
+  .live-flow-header { padding: 20px 18px 16px; gap: 10px; }
+  .live-flow-header h2 { font-size: 21px; }
+  .live-flow-header .badge { font-size: 10px; }
+  .live-flow-totals { margin: 0 18px; gap: 10px; }
+  .live-flow-totals dd { font-size: 18px; }
+  .flow-canvas svg { min-height: 220px; }
+  .flow-inspect-control, .flow-inspector { margin-left: 18px; margin-right: 18px; }
+  .flow-inspect-control { gap: 10px; }
+  .flow-inspect-control select { max-width: 56%; }
+  .live-flow-footer { padding: 13px 18px; }
+}

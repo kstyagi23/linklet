@@ -44,6 +44,7 @@ async fn login_approval_catalog_selection_and_actual_handshake_are_separate() {
     assert_eq!(diagnostics.peers[0].last_handshake_at, None);
     assert_eq!(diagnostics.status.state, ConnectionState::Connecting);
     assert_eq!(diagnostics.status.reachability, "unchecked");
+    assert!(diagnostics.traffic.is_none(), "Trait mocks are not native measurements");
     h.adapter.handshake.store(true, Ordering::SeqCst);
     assert_eq!(
         h.service.diagnostics().await.unwrap().status.state,
@@ -95,6 +96,7 @@ async fn dry_run_never_claims_applied_selection_or_connected() {
     let diagnostics = h.service.diagnostics().await.unwrap();
     assert_eq!(diagnostics.status.state, ConnectionState::Disconnected);
     assert!(!diagnostics.native_verified);
+    assert!(diagnostics.traffic.is_none());
     assert!(
         h.executor
             .commands
@@ -516,4 +518,89 @@ async fn explicit_authenticated_expiry_rotates_once_across_concurrent_catalog_re
     let session: StoredSession = h.store.load("session.json").unwrap().unwrap();
     assert!(session.refresh_token.expose() == "rotated-refresh-secret");
     h.service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn diagnostic_read_is_discarded_across_lease_renewal_or_disconnect_without_blocking_cleanup() {
+    for renewal in [true, false] {
+        let h = harness(false).await;
+        approve(&h).await;
+        h.service
+            .select(SelectRequest { selected_configurations: vec![id(21)] })
+            .await
+            .unwrap();
+        let first = settled(&h.service).await;
+        h.adapter.hang_diagnostics.store(true, Ordering::SeqCst);
+        let service = h.service.clone();
+        let reading = tokio::spawn(async move { service.diagnostics().await.unwrap() });
+        tokio::time::timeout(Duration::from_secs(1), h.adapter.diagnostic_started.notified())
+            .await
+            .unwrap();
+        if renewal {
+            h.backend.responses.lock().await.push_back(ready(plan(vec![id(21)], 1, 55)));
+            h.service
+                .select(SelectRequest { selected_configurations: vec![id(21)] })
+                .await
+                .unwrap();
+            let renewed = settled(&h.service).await;
+            assert_eq!(renewed.plan_id, first.plan_id);
+            assert!(renewed.expires_at > first.expires_at);
+            assert_eq!(*h.adapter.attempts.lock().await, vec![1]);
+        } else {
+            tokio::time::timeout(Duration::from_secs(1), async {
+                h.service.disconnect(false).await.unwrap();
+                assert_eq!(settled(&h.service).await.state, ConnectionState::Disconnected);
+            })
+            .await
+            .expect("Diagnostic reads must not delay local cleanup");
+        }
+        h.adapter.diagnostic_gate.notify_one();
+        let diagnostics = reading.await.unwrap();
+        assert!(diagnostics.peers.is_empty());
+        assert!(diagnostics.traffic.is_none());
+        assert!(!diagnostics.native_verified);
+        h.service.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn diagnostic_failure_has_no_zeros_or_authorization_side_effects_and_heartbeat_continues() {
+    let h = harness(false).await;
+    approve(&h).await;
+    h.adapter.handshake.store(true, Ordering::SeqCst);
+    h.service
+        .select(SelectRequest { selected_configurations: vec![id(21)] })
+        .await
+        .unwrap();
+    settled(&h.service).await;
+    assert_eq!(h.service.diagnostics().await.unwrap().status.state, ConnectionState::Connected);
+    h.adapter.diagnostics_failure.store(true, Ordering::SeqCst);
+    let unavailable = h.service.diagnostics().await.unwrap();
+    assert!(unavailable.peers.is_empty());
+    assert!(unavailable.traffic.is_none());
+    let tasks = h.service.start_monitors();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if h.backend.requests.lock().await.iter().any(|request| request.get("heartbeat").is_some()) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let status = h.service.status().await;
+    assert!(status.authenticated);
+    assert_eq!(status.state, ConnectionState::Degraded);
+    assert!(status.error.is_none());
+    let requests = h.backend.requests.lock().await;
+    let heartbeat = requests.iter().find_map(|request| request.get("heartbeat")).unwrap();
+    assert_eq!(heartbeat["plan_id"], status.plan_id.unwrap());
+    assert!(heartbeat.get("traffic").is_none());
+    drop(requests);
+    h.service.shutdown().await.unwrap();
+    for task in tasks {
+        task.abort();
+        let _ = task.await;
+    }
 }

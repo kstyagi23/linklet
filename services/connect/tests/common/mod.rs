@@ -473,6 +473,10 @@ pub struct MockAdapter {
     pub apply_delay: Mutex<Option<Duration>>,
     pub cleanup_failure: AtomicBool,
     pub fail_rollback: AtomicBool,
+    pub hang_diagnostics: AtomicBool,
+    pub diagnostic_started: Notify,
+    pub diagnostic_gate: Notify,
+    pub diagnostics_failure: AtomicBool,
 }
 impl MockAdapter {
     fn new(simulation: bool) -> Self {
@@ -488,6 +492,10 @@ impl MockAdapter {
             apply_delay: Mutex::new(None),
             cleanup_failure: AtomicBool::new(false),
             fail_rollback: AtomicBool::new(false),
+            hang_diagnostics: AtomicBool::new(false),
+            diagnostic_started: Notify::new(),
+            diagnostic_gate: Notify::new(),
+            diagnostics_failure: AtomicBool::new(false),
         }
     }
 }
@@ -538,6 +546,13 @@ impl NetworkAdapter for MockAdapter {
         Ok(())
     }
     async fn diagnostics(&self, plan: &ConnectionPlan) -> Result<Vec<PeerDiagnostics>> {
+        if self.hang_diagnostics.load(Ordering::SeqCst) {
+            self.diagnostic_started.notify_one();
+            self.diagnostic_gate.notified().await;
+        }
+        if self.diagnostics_failure.load(Ordering::SeqCst) {
+            return Err(ConnectError::new("diagnostics_unavailable"));
+        }
         Ok(plan
             .gateways
             .iter()

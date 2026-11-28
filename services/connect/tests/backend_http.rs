@@ -16,7 +16,7 @@ use common::*;
 use linklet_connect::{
     backend::{Backend, DeviceEnrollment, Heartbeat, HttpBackend, SelectionInput},
     config::{BackendConfig, Platform},
-    model::{ConnectionState, LoginRequest, SecretString},
+    model::{ConnectionState, LoginRequest, PeerTraffic, SecretString, TrafficSnapshot},
     store::ProtectedStore,
     tls,
 };
@@ -180,6 +180,34 @@ async fn backend_https_login_rotating_refresh_approval_catalog_candidate_and_pol
                 device_id: id(3),
                 plan_id: Some(candidate.id.clone()),
                 state: ConnectionState::Connecting,
+                traffic: None,
+            },
+        )
+        .await
+        .unwrap();
+    let traffic = traffic_fixture(&candidate.id);
+    backend
+        .heartbeat(
+            &rotated.access_token,
+            &Heartbeat {
+                device_id: id(3),
+                plan_id: Some(candidate.id.clone()),
+                state: ConnectionState::Connecting,
+                traffic: Some(traffic.clone()),
+            },
+        )
+        .await
+        .unwrap();
+    let mut invalid = traffic;
+    invalid.peers[0].rx_bytes = "18446744073709551616".to_owned();
+    backend
+        .heartbeat(
+            &rotated.access_token,
+            &Heartbeat {
+                device_id: id(3),
+                plan_id: Some(candidate.id.clone()),
+                state: ConnectionState::Connecting,
+                traffic: Some(invalid),
             },
         )
         .await
@@ -205,6 +233,19 @@ async fn backend_https_login_rotating_refresh_approval_catalog_candidate_and_pol
     assert_eq!(enrollment.1["public_key"], public_key());
     assert!(enrollment.2);
     assert!(enrollment.1.get("private_key").is_none());
+    let heartbeats: Vec<_> = requests
+        .iter()
+        .filter(|(path, _, _)| path == "POST /api/v1/heartbeats")
+        .collect();
+    assert_eq!(heartbeats.len(), 3);
+    assert!(heartbeats.iter().all(|(_, _, bearer)| *bearer));
+    assert!(heartbeats[0].1.get("traffic").is_none());
+    assert_eq!(heartbeats[1].1["traffic"]["plan_id"], candidate.id);
+    assert_eq!(
+        heartbeats[1].1["traffic"]["peers"][0]["rx_bytes"],
+        "18446744073709551615"
+    );
+    assert!(heartbeats[2].1.get("traffic").is_none());
     drop(requests);
     state.extra_auth.store(true, Ordering::SeqCst);
     assert_eq!(
@@ -267,4 +308,50 @@ async fn backend_https_login_rotating_refresh_approval_catalog_candidate_and_pol
     assert_eq!(state.requests.lock().await.len(), before);
     stop.send(true).unwrap();
     server.await.unwrap().unwrap();
+}
+
+fn traffic_fixture(plan_id: &str) -> TrafficSnapshot {
+    TrafficSnapshot {
+        schema_version: 1,
+        plan_id: uuid::Uuid::parse_str(plan_id).unwrap(),
+        counter_epoch: uuid::Uuid::new_v4(),
+        sampled_at: chrono::Utc::now(),
+        sample_tick_ms: 9_007_199_254_740_991,
+        peers: vec![PeerTraffic {
+            vpn_id: uuid::Uuid::parse_str(&id(31)).unwrap(),
+            last_handshake_at: None,
+            rx_bytes: u64::MAX.to_string(),
+            tx_bytes: "9007199254740992".to_owned(),
+        }],
+    }
+}
+
+#[test]
+fn heartbeat_traffic_has_exact_decimal_totals_and_no_optional_zero_sample() {
+    let mut heartbeat = Heartbeat {
+        device_id: id(3),
+        plan_id: Some(id(101)),
+        state: ConnectionState::Connected,
+        traffic: None,
+    };
+    assert!(serde_json::to_value(&heartbeat).unwrap().get("traffic").is_none());
+    let traffic = traffic_fixture(&id(101));
+    heartbeat.traffic = Some(traffic.clone());
+    let value = serde_json::to_value(&heartbeat).unwrap();
+    assert_eq!(value["traffic"], json!({
+        "schema_version": 1,
+        "plan_id": id(101),
+        "counter_epoch": traffic.counter_epoch,
+        "sampled_at": traffic.sampled_at,
+        "sample_tick_ms": 9_007_199_254_740_991u64,
+        "peers": [{
+            "vpn_id": id(31), "last_handshake_at": null,
+            "rx_bytes": "18446744073709551615", "tx_bytes": "9007199254740992"
+        }]
+    }));
+    assert_eq!(value.as_object().unwrap().len(), 4);
+    assert_eq!(value["traffic"].as_object().unwrap().len(), 6);
+    assert_eq!(value["traffic"]["peers"][0].as_object().unwrap().len(), 4);
+    let decoded: TrafficSnapshot = serde_json::from_value(value["traffic"].clone()).unwrap();
+    assert_eq!(decoded.peers[0].rx_bytes.parse::<u64>().unwrap(), u64::MAX);
 }

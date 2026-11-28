@@ -6,9 +6,9 @@
 .auth-story-copy .eyebrow { color: #536a72; letter-spacing: .17em; }
 .auth-story-copy h1 { font-size: clamp(36px, 4vw, 52px); line-height: 1.12; font-weight: 400; letter-spacing: -2px; margin-bottom: 18px; }
 .auth-story-copy p { color: #52656d; max-width: 380px; font-size: 15px; line-height: 1.7; margin-bottom: 0; }
-.auth-architecture { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 290px; margin: -12px -22px 0; position: relative; }
-.auth-architecture .mesh-illustration { max-width: 540px; }
-.auth-architecture-caption { font-family: var(--mono); font-size: 9px; letter-spacing: .12em; color: #536a72; margin-top: -8px; }
+.auth-flow-art { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 290px; margin: 20px -12px 0; position: relative; }
+.auth-flow-art svg { width: 100%; max-width: 540px; max-height: 350px; }
+.auth-flow-caption { font-family: var(--mono); font-size: 9px; letter-spacing: .12em; color: #536a72; margin-top: 12px; }
 .auth-principles { display: flex; flex-wrap: wrap; gap: 14px 22px; margin: 24px 0; color: #52646b; font-size: 12px; position: relative; }
 .auth-principles span { display: flex; align-items: center; gap: 8px; }
 .auth-principles svg { color: #557584; width: 16px; height: 16px; }
@@ -84,27 +84,15 @@
 .metric small { font-size: 12px; color: var(--muted); line-height: 1.5; }
 .overview-layout { display: flex; flex-direction: column; gap: 20px; }
 .overview-hero { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 20px; }
-.architecture-panel, .health-panel, .review-panel, .worker-panel, .inventory-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 20px; overflow: hidden; box-shadow: var(--surface-shadow); }
+.health-panel, .review-panel, .worker-panel, .inventory-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 20px; overflow: hidden; box-shadow: var(--surface-shadow); }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; padding: 23px 24px 18px; gap: 16px; }
 .panel-heading h2 { margin: 0; font-size: 21px; }
 .panel-heading .eyebrow { font-size: 10px; margin-bottom: 7px; }
-.architecture-panel { display: flex; flex-direction: column; background: linear-gradient(145deg, #fafbf8, #eef0e9); }
-.architecture-panel .panel-heading { padding-bottom: 0; }
-.concept-label { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; color: var(--muted); white-space: nowrap; }
-.concept-label svg { width: 14px; height: 14px; }
-.architecture-stage { position: relative; display: grid; place-items: center; min-height: 320px; flex: 1; padding: 0 16px; }
-.architecture-stage .mesh-illustration { max-width: 480px; margin-top: -6px; }
-.architecture-stat { position: absolute; z-index: 1; display: flex; flex-direction: column; align-items: flex-start; color: #4d626b; }
-.architecture-stat-top { top: 29px; left: 24px; }
-.architecture-stat .eyebrow { font-size: 9px; margin-bottom: 6px; }
-.architecture-stat strong { font-size: 46px; font-weight: 350; font-style: italic; letter-spacing: -2px; line-height: 1; }
-.architecture-stat-note { display: flex; align-items: center; gap: 5px; border: 1px solid #d7dfd9; background: #fdfdfbc4; border-radius: 999px; padding: 5px 9px; font-size: 11px; margin-top: 9px; }
-.architecture-stat-note svg { width: 12px; height: 12px; }
-.architecture-stat-bottom { bottom: 32px; right: 24px; align-items: flex-end; gap: 6px; font-size: 12px; }
-.access-path { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 0 24px; }
-.access-path > span { display: flex; align-items: center; gap: 7px; border: 1px solid #dfe4db; background: #fdfdfad9; border-radius: 999px; padding: 8px 11px; font-size: 12px; color: #586b70; }
-.access-path svg { width: 14px; height: 14px; color: #7c939b; }
-.architecture-caption { margin: 15px 20px 20px; text-align: center; font-size: 11px; color: var(--muted); line-height: 1.5; }
+.overview-hero > .live-network-flow { height: 100%; }
+.network-activity-wrap { min-width: 0; height: 100%; display: flex; flex-direction: column; }
+.network-activity-wrap > .live-network-flow { flex: 1; }
+.network-activity-message { padding: 12px 18px; color: var(--danger); background: #f9eeea; border: 1px solid #e6cac2; border-radius: 12px; margin-top: 10px; font-size: 12px; line-height: 1.5; }
+.network-activity-coverage { margin: 10px 4px 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .health-panel { background: radial-gradient(#ffffff73 .7px, transparent .7px) 0 0 / 18px 18px, var(--blue); border-color: #c7d9e0; }
 .health-panel-icon { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid #ffffffb0; background: #ffffff50; border-radius: 50%; color: var(--accent); }
 .health-summary { display: grid; grid-template-columns: 1fr 1fr; margin: 0; padding: 0 24px 20px; gap: 20px; }
@@ -192,7 +180,6 @@
 @media (min-width: 1600px) {
   .console-content { padding: 40px 40px 24px; }
   .overview-layout, .overview-hero, .overview-middle { gap: 24px; }
-  .architecture-stage .mesh-illustration { max-width: 530px; }
 }
 @media (max-width: 1200px) {
   .console-shell { grid-template-columns: 206px minmax(0, 1fr); }
@@ -201,16 +188,10 @@
   .page-heading { align-items: flex-start; }
   .page-heading > .inline-actions { max-width: 265px; justify-content: flex-end; }
   .metric { padding: 18px 15px; }
-  .architecture-stat-top { left: 20px; }
-  .architecture-stat-bottom { right: 20px; }
   .inventory-table th, .inventory-table td { padding-left: 14px; padding-right: 14px; }
 }
 @media (max-width: 1100px) {
   .overview-hero { grid-template-columns: 1fr; }
-  .architecture-stage { min-height: 290px; }
-  .architecture-stage .mesh-illustration { max-width: 420px; }
-  .architecture-stat-top { top: 35px; left: 32px; }
-  .architecture-stat-bottom { right: 32px; }
   .health-lanes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid #adc6d170; }
   .health-lane { flex-wrap: wrap; border-top: 0; padding: 18px 12px 18px 0; }
   .health-lane + .health-lane { border-left: 1px solid #adc6d170; padding-left: 16px; }
@@ -270,15 +251,6 @@
   .metric small { font-size: 11px; }
   .panel-heading { padding: 20px; gap: 10px; }
   .panel-heading h2 { font-size: 20px; }
-  .concept-label { font-size: 10px; }
-  .architecture-stage { min-height: 250px; padding: 0 10px; }
-  .architecture-stat-top { top: 20px; left: 18px; }
-  .architecture-stat strong { font-size: 36px; }
-  .architecture-stat-bottom { right: 18px; bottom: 20px; }
-  .architecture-stat-note { padding: 4px 7px; font-size: 10px; }
-  .access-path { margin: 0 16px; gap: 6px; }
-  .access-path > span { font-size: 11px; padding: 7px 9px; gap: 5px; }
-  .access-path svg { width: 12px; height: 12px; }
   .health-summary { padding: 0 20px 18px; }
   .health-summary dd { font-size: 48px; }
   .health-lanes { padding: 0 20px; }
