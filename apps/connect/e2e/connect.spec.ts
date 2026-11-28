@@ -11,9 +11,17 @@ test('Browser Connect honestly exposes no native bridge or fake connected state'
   await expect(page.getByRole('checkbox')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Connected', exact: true })).toHaveCount(0);
   await expect(page.getByText('Live telemetry unavailable', { exact: true })).toBeVisible();
+  await expect(page.locator('.connect-identity-figure')).toHaveCount(0);
+  await expect(page.locator('.connect-activity-slot')).toHaveAttribute('data-sample-count', '0');
+  await expect(page.getByRole('button', { name: 'Overview', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.connect-live-flow .flow-node')).toHaveCount(0);
   await expect(page.locator('.connect-live-flow .flow-pulse')).toHaveCount(0);
   expect(ipcRequests).toEqual([]);
+  const activityBox = await page.locator('.connect-activity-slot').boundingBox();
+  const graphBox = await page.locator('.connect-live-flow').boundingBox();
+  expect(activityBox!.x).toBeGreaterThan(graphBox!.x + graphBox!.width);
+  expect(graphBox!.width).toBeGreaterThan(activityBox!.width);
+  expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('connect-browser.png'), fullPage: true });
   const accessibility = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
   expect(accessibility.violations.map(({ id, nodes }) => ({ id, targets: nodes.map(node => node.target) }))).toEqual([]);
@@ -25,6 +33,14 @@ test('Connect browser layout has readable narrow-screen hierarchy, not a mobile 
   await expect(page.getByRole('heading', { name: 'Desktop bridge unavailable' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await expect(page.getByRole('heading', { name: 'Your Networks' })).toBeVisible();
+  await page.getByRole('button', { name: 'Networks', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Networks', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('region', { name: 'Authorized network catalog' })).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Your Networks' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Overview', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Connection overview' })).toBeFocused();
+  await expect(page.locator('.connect-flow-slot')).toBeVisible();
 });
 
 for (const viewport of [{ name: 'desktop', width: 1120, height: 840 }, { name: 'minimum-window', width: 880, height: 680 }, { name: 'mobile-browser', width: 390, height: 844 }]) {
@@ -33,6 +49,8 @@ for (const viewport of [{ name: 'desktop', width: 1120, height: 840 }, { name: '
     await page.setViewportSize(viewport);
     await page.goto(process.env.LINKLET_CONNECT_PREVIEW_URL!);
     await expect(page.getByRole('heading', { name: 'Simulation: no tunnel', exact: true })).toBeVisible();
+    await expect(page.locator('.connect-identity-figure')).toHaveCount(0);
+    await expect(page.locator('.connect-activity-slot')).toHaveAttribute('data-sample-count', '0');
     await expect(page.getByText('Traffic not measured in simulation', { exact: true })).toBeVisible();
     await expect(page.locator('.connect-live-flow .flow-node')).toHaveCount(0);
     await expect(page.locator('.connect-live-flow .flow-pulse')).toHaveCount(0);
@@ -52,6 +70,13 @@ for (const viewport of [{ name: 'desktop', width: 1120, height: 840 }, { name: '
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
     await expect(design).not.toBeChecked();
     await design.check();
+    await page.getByRole('button', { name: 'Networks', exact: true }).click();
+    await expect(page.getByRole('region', { name: 'Authorized network catalog' })).toBeFocused();
+    await expect(design).toBeChecked();
+    await page.getByRole('button', { name: 'Overview', exact: true }).click();
+    await expect(page.getByRole('region', { name: 'Connection overview' })).toBeFocused();
+    await expect(page.locator('.connect-flow-slot')).toBeVisible();
+    await expect(design).toBeChecked();
     await page.getByRole('button', { name: 'Preview candidate', exact: true }).click();
     await expect(page.getByText('Preview candidate saved. No tunnel has been activated.', { exact: true })).toBeVisible();
     await expect(page.getByText('Preview saved', { exact: true })).toBeVisible();
@@ -106,11 +131,14 @@ test('Explicit test-only native invoke fixture renders measured branching peers 
   await expect(page.getByRole('heading', { name: 'Connected', exact: true })).toBeVisible();
   await expect(page.locator('.connect-live-flow .flow-pulse')).toHaveCount(4, { timeout: 15000 });
   const flow = page.getByRole('region', { name: 'Live network flow' });
+  await expect(page.locator('.connect-identity-figure')).toHaveCount(0);
+  expect(Number(await page.locator('.connect-activity-slot').getAttribute('data-sample-count'))).toBeGreaterThan(0);
   await expect(flow.getByRole('button', { name: 'Inspect This Desktop' })).toBeVisible();
   await expect(flow.getByRole('button', { name: 'Inspect Research' })).toBeVisible();
   await expect(flow.getByRole('button', { name: 'Inspect Operations' })).toBeVisible();
   await expect(flow.getByRole('button', { name: 'Inspect Assets' })).toHaveCount(0);
   await expect(flow.getByRole('button', { name: 'Inspect Metrics' })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('connect-measured-canvas-desktop.png'), fullPage: true });
   await flow.getByRole('button', { name: 'Inspect Research' }).focus();
   await page.keyboard.press('Enter');
   await expect(flow.locator('.flow-inspector')).toContainText('TX 512 B/s');
@@ -120,6 +148,17 @@ test('Explicit test-only native invoke fixture renders measured branching peers 
     if (viewport.width <= 760) await page.getByRole('button', { name: 'Apply candidate', exact: true }).scrollIntoViewIfNeeded();
     else await expect(page.getByRole('button', { name: 'Disconnect', exact: true })).toBeInViewport();
     await expect(page.getByRole('button', { name: 'Apply candidate', exact: true })).toBeInViewport();
+    if (viewport.width > 760) {
+      const activityBox = await page.locator('.connect-activity-slot').boundingBox();
+      const graphBox = await flow.boundingBox();
+      const catalogBox = await page.getByRole('region', { name: 'Authorized network catalog' }).boundingBox();
+      const candidateBox = await page.getByRole('region', { name: 'Complete candidate' }).boundingBox();
+      expect(activityBox!.x).toBeGreaterThan(graphBox!.x + graphBox!.width);
+      expect(graphBox!.width).toBeGreaterThan(activityBox!.width);
+      expect(catalogBox!.y).toBeGreaterThanOrEqual(activityBox!.y + activityBox!.height);
+      expect(candidateBox!.y).toBeGreaterThan(catalogBox!.y);
+      expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight)).toBe(true);
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const accessibility = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
     expect(accessibility.violations.map(({ id, nodes }) => ({ id, targets: nodes.map(node => node.target) }))).toEqual([]);

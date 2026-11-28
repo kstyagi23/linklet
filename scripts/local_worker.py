@@ -40,7 +40,7 @@ _IDENTITY_FIELDS = {"worker_id", "organization_id", "certificate_expires_at"}
 _INSTANCE_LABEL = "com.linklet.launcher.instance-id"
 _ORGANIZATION_LABEL = "com.linklet.launcher.organization-id"
 _NODE_STATE = "/var/lib/linklet-node"
-_NFT_CHECK = "table inet linklet_launcher_probe { chain probe { counter } }\n"
+_NFT_CHECK = "table inet linklet_launcher_probe { chain probe { } }\n"
 _HOST_ENV = {
     "PATH",
     "HOME",
