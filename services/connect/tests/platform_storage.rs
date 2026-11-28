@@ -541,11 +541,17 @@ async fn failed_interface_create_never_deletes_a_foreign_reserved_name() {
 }
 
 #[tokio::test]
-async fn native_counter_epoch_survives_lease_only_and_resets_on_decrease_or_interface_replacement() {
+async fn native_counter_epoch_survives_lease_only_and_resets_on_decrease_or_interface_replacement()
+{
     let (h, adapter, executor) = native_harness().await;
     let resolved = resolved();
-    adapter.apply(&resolved, &SecretString::new(private_key())).await.unwrap();
-    executor.set_counters(0, 9_007_199_254_740_992, u64::MAX).await;
+    adapter
+        .apply(&resolved, &SecretString::new(private_key()))
+        .await
+        .unwrap();
+    executor
+        .set_counters(0, 9_007_199_254_740_992, u64::MAX)
+        .await;
     let first = adapter.diagnostics_snapshot(&resolved.plan).await.unwrap();
     assert_eq!(first.peers[0].rx_bytes, 9_007_199_254_740_992);
     let first = first.traffic.unwrap();
@@ -556,34 +562,63 @@ async fn native_counter_epoch_survives_lease_only_and_resets_on_decrease_or_inte
     let mut renewed = resolved.plan.clone();
     renewed.expires_at += chrono::Duration::seconds(10);
     tokio::time::sleep(Duration::from_millis(10)).await;
-    executor.set_counters(0, 9_007_199_254_741_248, u64::MAX).await;
-    let next = adapter.diagnostics_snapshot(&renewed).await.unwrap().traffic.unwrap();
+    executor
+        .set_counters(0, 9_007_199_254_741_248, u64::MAX)
+        .await;
+    let next = adapter
+        .diagnostics_snapshot(&renewed)
+        .await
+        .unwrap()
+        .traffic
+        .unwrap();
     assert_eq!(next.counter_epoch, first.counter_epoch);
     assert!(next.sample_tick_ms > first.sample_tick_ms);
     assert!(next.sampled_at >= first.sampled_at);
     executor.set_counters(0, 1, 2).await;
-    let reset = adapter.diagnostics_snapshot(&renewed).await.unwrap().traffic.unwrap();
+    let reset = adapter
+        .diagnostics_snapshot(&renewed)
+        .await
+        .unwrap()
+        .traffic
+        .unwrap();
     assert_ne!(reset.counter_epoch, first.counter_epoch);
     assert_eq!(reset.sample_tick_ms, 0);
     adapter.remove().await.unwrap();
     assert_eq!(adapter.counter_epoch(), None);
-    adapter.apply(&resolved, &SecretString::new(private_key())).await.unwrap();
-    executor.set_counters(chrono::Utc::now().timestamp(), 12, 34).await;
-    let replaced = adapter.diagnostics_snapshot(&resolved.plan).await.unwrap().traffic.unwrap();
+    adapter
+        .apply(&resolved, &SecretString::new(private_key()))
+        .await
+        .unwrap();
+    executor
+        .set_counters(chrono::Utc::now().timestamp(), 12, 34)
+        .await;
+    let replaced = adapter
+        .diagnostics_snapshot(&resolved.plan)
+        .await
+        .unwrap()
+        .traffic
+        .unwrap();
     assert_ne!(replaced.counter_epoch, reset.counter_epoch);
     assert!(replaced.peers[0].last_handshake_at.is_some());
     let public = serde_json::to_string(&replaced).unwrap();
     assert!(!public.contains(&resolved.plan.gateways[0].server_public_key));
     assert!(!public.contains(&private_key()));
     let commands = executor.commands.lock().await;
-    let reads: Vec<_> = commands.iter().filter(|(_, args)| args.first().is_some_and(|arg| arg == "show")).collect();
+    let reads: Vec<_> = commands
+        .iter()
+        .filter(|(_, args)| args.first().is_some_and(|arg| arg == "show"))
+        .collect();
     assert_eq!(reads.len(), 8);
     assert!(reads.iter().all(|(tool, args)| {
         *tool == Tool::Wg
             && (args == &["show", "llconnect", "latest-handshakes"]
                 || args == &["show", "llconnect", "transfer"])
     }));
-    assert!(!commands.iter().any(|(_, args)| args.iter().any(|arg| arg == "dump" || arg == "showconf")));
+    assert!(
+        !commands
+            .iter()
+            .any(|(_, args)| args.iter().any(|arg| arg == "dump" || arg == "showconf"))
+    );
     drop(commands);
     h.service.shutdown().await.unwrap();
 }
@@ -592,12 +627,22 @@ async fn native_harness() -> (Harness, Arc<NativeAdapter>, Arc<ScriptExecutor>) 
     let mut h = harness(false).await;
     let executor = Arc::new(ScriptExecutor::default());
     let adapter = Arc::new(NativeAdapter::new(
-        Platform::Linux, executor.clone(), h.store.clone(), None, None,
+        Platform::Linux,
+        executor.clone(),
+        h.store.clone(),
+        None,
+        None,
     ));
     h.service = Service::new(
-        service_config(false, Duration::from_secs(1)), h.backend.clone(), adapter.clone(),
-        h.networks.clone(), h.executor.clone(), h.store.clone(),
-    ).await.unwrap();
+        service_config(false, Duration::from_secs(1)),
+        h.backend.clone(),
+        adapter.clone(),
+        h.networks.clone(),
+        h.executor.clone(),
+        h.store.clone(),
+    )
+    .await
+    .unwrap();
     (h, adapter, executor)
 }
 
@@ -605,43 +650,107 @@ async fn native_harness() -> (Harness, Arc<NativeAdapter>, Arc<ScriptExecutor>) 
 async fn native_health_sample_is_cached_forwarded_on_heartbeat_and_rollback_gets_a_new_epoch() {
     let (h, adapter, executor) = native_harness().await;
     approve(&h).await;
-    executor.set_counters(chrono::Utc::now().timestamp(), u64::MAX, 9_007_199_254_740_992).await;
-    h.service.select(SelectRequest { selected_configurations: vec![id(21)] }).await.unwrap();
+    executor
+        .set_counters(
+            chrono::Utc::now().timestamp(),
+            u64::MAX,
+            9_007_199_254_740_992,
+        )
+        .await;
+    h.service
+        .select(SelectRequest {
+            selected_configurations: vec![id(21)],
+        })
+        .await
+        .unwrap();
     settled(&h.service).await;
     let tasks = h.service.start_monitors();
     let heartbeat = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            if let Some(heartbeat) = h.backend.requests.lock().await.iter().find_map(|request| request.get("heartbeat")).cloned() {
+            if let Some(heartbeat) = h
+                .backend
+                .requests
+                .lock()
+                .await
+                .iter()
+                .find_map(|request| request.get("heartbeat"))
+                .cloned()
+            {
                 break heartbeat;
             }
             tokio::task::yield_now().await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(heartbeat["traffic"]["plan_id"], heartbeat["plan_id"]);
-    assert_eq!(heartbeat["traffic"]["peers"][0]["rx_bytes"], "18446744073709551615");
-    assert_eq!(heartbeat["traffic"]["peers"][0]["tx_bytes"], "9007199254740992");
+    assert_eq!(
+        heartbeat["traffic"]["peers"][0]["rx_bytes"],
+        "18446744073709551615"
+    );
+    assert_eq!(
+        heartbeat["traffic"]["peers"][0]["tx_bytes"],
+        "9007199254740992"
+    );
     assert_eq!(heartbeat["state"], "connected");
-    let read_count = executor.commands.lock().await.iter().filter(|(tool, args)| *tool == Tool::Wg && args.first().is_some_and(|arg| arg == "show")).count();
+    let read_count = executor
+        .commands
+        .lock()
+        .await
+        .iter()
+        .filter(|(tool, args)| *tool == Tool::Wg && args.first().is_some_and(|arg| arg == "show"))
+        .count();
     let first = h.service.diagnostics().await.unwrap();
     assert!(!first.native_verified);
     assert_eq!(first.status.state, ConnectionState::Connected);
-    assert_eq!(serde_json::to_value(first.traffic.as_ref().unwrap()).unwrap(), heartbeat["traffic"]);
+    assert_eq!(
+        serde_json::to_value(first.traffic.as_ref().unwrap()).unwrap(),
+        heartbeat["traffic"]
+    );
     for _ in 0..3 {
         let diagnostics = h.service.diagnostics().await.unwrap();
-        assert_eq!(serde_json::to_value(diagnostics.traffic.unwrap()).unwrap(), heartbeat["traffic"]);
+        assert_eq!(
+            serde_json::to_value(diagnostics.traffic.unwrap()).unwrap(),
+            heartbeat["traffic"]
+        );
     }
-    assert_eq!(executor.commands.lock().await.iter().filter(|(tool, args)| *tool == Tool::Wg && args.first().is_some_and(|arg| arg == "show")).count(), read_count);
+    assert_eq!(
+        executor
+            .commands
+            .lock()
+            .await
+            .iter()
+            .filter(
+                |(tool, args)| *tool == Tool::Wg && args.first().is_some_and(|arg| arg == "show")
+            )
+            .count(),
+        read_count
+    );
     let first_epoch = first.traffic.unwrap().counter_epoch;
     let first_expires = first.status.expires_at;
-    h.backend.responses.lock().await.push_back(ready(plan(vec![id(21)], 1, 60)));
-    h.service.select(SelectRequest { selected_configurations: vec![id(21)] }).await.unwrap();
+    h.backend
+        .responses
+        .lock()
+        .await
+        .push_back(ready(plan(vec![id(21)], 1, 60)));
+    h.service
+        .select(SelectRequest {
+            selected_configurations: vec![id(21)],
+        })
+        .await
+        .unwrap();
     let renewed = settled(&h.service).await;
     assert!(renewed.expires_at > first_expires);
     let renewed = h.service.diagnostics().await.unwrap();
     assert_eq!(renewed.traffic.unwrap().counter_epoch, first_epoch);
     assert_eq!(adapter.counter_epoch(), Some(first_epoch));
     executor.fail_route.store(true, Ordering::SeqCst);
-    h.service.select(SelectRequest { selected_configurations: vec![id(22)] }).await.unwrap();
+    h.service
+        .select(SelectRequest {
+            selected_configurations: vec![id(22)],
+        })
+        .await
+        .unwrap();
     let rolled_back = settled(&h.service).await;
     assert_eq!(rolled_back.selected_configurations, vec![id(21)]);
     assert_eq!(rolled_back.error.as_ref().unwrap().code, "apply_failed");
@@ -651,7 +760,13 @@ async fn native_health_sample_is_cached_forwarded_on_heartbeat_and_rollback_gets
     assert_eq!(traffic.plan_id.to_string(), rolled_back.plan_id.unwrap());
     assert_eq!(diagnostic.status.state, ConnectionState::Degraded);
     let serialized = heartbeat.to_string();
-    for forbidden in [private_key(), public_key(), resolved().plan.gateways[0].server_public_key.clone(), "access-secret".to_owned(), "refresh-secret".to_owned()] {
+    for forbidden in [
+        private_key(),
+        public_key(),
+        resolved().plan.gateways[0].server_public_key.clone(),
+        "access-secret".to_owned(),
+        "refresh-secret".to_owned(),
+    ] {
         assert!(!serialized.contains(&forbidden));
     }
     h.service.shutdown().await.unwrap();
@@ -665,20 +780,34 @@ async fn native_health_sample_is_cached_forwarded_on_heartbeat_and_rollback_gets
 async fn native_inflight_read_rejects_replaced_interface_without_holding_cleanup() {
     let (h, adapter, executor) = native_harness().await;
     let resolved = resolved();
-    adapter.apply(&resolved, &SecretString::new(private_key())).await.unwrap();
+    adapter
+        .apply(&resolved, &SecretString::new(private_key()))
+        .await
+        .unwrap();
     executor.set_counters(0, 123, 456).await;
     let old_epoch = adapter.counter_epoch().unwrap();
     executor.hang_transfer.store(true, Ordering::SeqCst);
     let reader = adapter.clone();
     let plan = resolved.plan.clone();
     let reading = tokio::spawn(async move { reader.diagnostics_snapshot(&plan).await });
-    tokio::time::timeout(Duration::from_secs(1), executor.transfer_started.notified()).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(1), adapter.remove()).await.unwrap().unwrap();
-    adapter.apply(&resolved, &SecretString::new(private_key())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), executor.transfer_started.notified())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), adapter.remove())
+        .await
+        .unwrap()
+        .unwrap();
+    adapter
+        .apply(&resolved, &SecretString::new(private_key()))
+        .await
+        .unwrap();
     assert_ne!(adapter.counter_epoch(), Some(old_epoch));
     executor.hang_transfer.store(false, Ordering::SeqCst);
     executor.transfer_gate.notify_one();
-    assert_eq!(reading.await.unwrap().err().unwrap().0, "diagnostics_unavailable");
+    assert_eq!(
+        reading.await.unwrap().err().unwrap().0,
+        "diagnostics_unavailable"
+    );
     h.service.shutdown().await.unwrap();
 }
 
@@ -687,25 +816,47 @@ async fn health_read_racing_disconnect_never_forwards_old_native_traffic() {
     let (h, _adapter, executor) = native_harness().await;
     approve(&h).await;
     executor.set_counters(0, u64::MAX, u64::MAX).await;
-    h.service.select(SelectRequest { selected_configurations: vec![id(21)] }).await.unwrap();
+    h.service
+        .select(SelectRequest {
+            selected_configurations: vec![id(21)],
+        })
+        .await
+        .unwrap();
     settled(&h.service).await;
     executor.hang_transfer.store(true, Ordering::SeqCst);
     let tasks = h.service.start_monitors();
-    tokio::time::timeout(Duration::from_secs(1), executor.transfer_started.notified()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), executor.transfer_started.notified())
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
         h.service.disconnect(false).await.unwrap();
-        assert_eq!(settled(&h.service).await.state, ConnectionState::Disconnected);
-    }).await.unwrap();
+        assert_eq!(
+            settled(&h.service).await.state,
+            ConnectionState::Disconnected
+        );
+    })
+    .await
+    .unwrap();
     executor.hang_transfer.store(false, Ordering::SeqCst);
     executor.transfer_gate.notify_one();
     let heartbeat = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            if let Some(heartbeat) = h.backend.requests.lock().await.iter().find_map(|request| request.get("heartbeat")).cloned() {
+            if let Some(heartbeat) = h
+                .backend
+                .requests
+                .lock()
+                .await
+                .iter()
+                .find_map(|request| request.get("heartbeat"))
+                .cloned()
+            {
                 break heartbeat;
             }
             tokio::task::yield_now().await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert!(heartbeat.get("traffic").is_none());
     assert!(heartbeat.get("plan_id").is_none());
     assert_eq!(heartbeat["state"], "disconnected");
@@ -725,17 +876,34 @@ fn native_counter_parser_rejects_overflow_nondecimal_or_nonunique_plan_peers() {
     let resolved = resolved();
     let key = &resolved.plan.gateways[0].server_public_key;
     for value in ["18446744073709551616", "-1", "+1", "00", "01", "1.0", "1e3"] {
-        assert!(parse_diagnostics(&resolved.plan, &format!("{key}\t0\n"), &format!("{key}\t{value}\t2\n")).is_err(), "{value}");
+        assert!(
+            parse_diagnostics(
+                &resolved.plan,
+                &format!("{key}\t0\n"),
+                &format!("{key}\t{value}\t2\n")
+            )
+            .is_err(),
+            "{value}"
+        );
     }
     let mut duplicate = resolved.plan.clone();
     duplicate.gateways.push(duplicate.gateways[0].clone());
-    assert!(parse_diagnostics(&duplicate, &format!("{key}\t0\n"), &format!("{key}\t1\t2\n")).is_err());
+    assert!(
+        parse_diagnostics(
+            &duplicate,
+            &format!("{key}\t0\n"),
+            &format!("{key}\t1\t2\n")
+        )
+        .is_err()
+    );
     let mut too_many = resolved.plan;
-    too_many.gateways = (0..17).map(|value| {
-        let mut gateway = duplicate.gateways[0].clone();
-        gateway.vpn_id = id(value);
-        gateway
-    }).collect();
+    too_many.gateways = (0..17)
+        .map(|value| {
+            let mut gateway = duplicate.gateways[0].clone();
+            gateway.vpn_id = id(value);
+            gateway
+        })
+        .collect();
     assert!(parse_diagnostics(&too_many, "", "").is_err());
 }
 

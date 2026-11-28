@@ -18,11 +18,12 @@ from pydantic import ValidationError
 from sqlalchemy import inspect, select, text
 
 from alembic import command
+from alembic.script import ScriptDirectory
 from linklet_control.api import create_app
 from linklet_control.cli import bootstrap, migrate, migration_config
 from linklet_control.crypto import initialize_secrets, password_matches, write_secret
 from linklet_control.db import Database
-from linklet_control.models import Membership, User
+from linklet_control.models import Base, Membership, User
 from linklet_control.settings import Settings
 
 
@@ -155,9 +156,9 @@ def test_alembic_migration_matches_orm_and_tenant_actor_constraints(tmp_path):
     with database.engine.connect() as connection:
         assert (
             connection.execute(text("select version_num from alembic_version")).scalar()
-            == "20261128_0005"
+            == ScriptDirectory.from_config(config).get_current_head()
         )
-        assert len(inspect(connection).get_table_names()) == 25
+        assert set(inspect(connection).get_table_names()) == set(Base.metadata.tables) | {"alembic_version"}
         traffic = next(
             column for column in inspect(connection).get_columns("devices")
             if column["name"] == "traffic_sample"

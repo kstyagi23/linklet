@@ -47,7 +47,7 @@ it('presents reported counts and waits for real telemetry without drawing fake f
   expect(signals).toHaveTextContent(/Workers awaiting revision\s*1/);
   expect(signals).toHaveTextContent(/Connection plans pending\s*3/);
   expect(screen.getByText('Unmeasured')).toBeInTheDocument();
-  expect(screen.getByRole('heading', { name: 'Live network flow', exact: true })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Live network flow' })).toBeInTheDocument();
   expect(screen.getByText('No peer activity reported')).toBeInTheDocument();
   expect(document.querySelector('.flow-pulse')).toBeNull();
   await userEvent.click(screen.getByRole('button', { name: /People.*24/ }));

@@ -5,10 +5,12 @@ import time
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import aiohttp
 import pytest
-from conftest import seed_user, wg_key
+from conftest import acknowledge, seed_user, wg_key
 from pydantic import ValidationError
 from sqlalchemy import event, func, inspect, select
+from test_planner import select_plan
 
 from alembic import command
 from linklet_control import admin, client_api, planner
@@ -962,6 +964,48 @@ def test_key_rotation_and_revocation_clear_observations_on_existing_mutation_pat
     env.request("POST", "/heartbeats", body=heartbeat_for(second, traffic_for(second)))
     env.request("PATCH", "/admin/devices/" + second["device"].id, body={"status": "revoked"})
     assert stored_sample(env, second) is None
+
+
+async def test_actual_plan_ack_pending_supersession_and_disconnect_traffic_lifecycle(env, listener):
+    worker = env.worker()
+    vpn = env.vpn(worker)
+    old = env.configuration(vpn, [env.resource(vpn)])
+    changed = env.configuration(vpn, [env.resource(vpn, destination="10.51.0.0/16")])
+    env.grant(old)
+    env.grant(changed)
+    device = env.device()
+    async with aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(ssl=env.tls(worker["certificate_pem"], worker["key"]))
+    ) as client:
+        await acknowledge(env, client, listener, worker)
+        requested = select_plan(env, device, [old])
+        with env.runtime.db.sessions() as session:
+            activity = {
+                "device": session.get(Device, device["id"]),
+                "plan": session.get(ConnectionPlan, requested["id"]),
+                "vpns": [session.get(VPN, vpn["id"])],
+            }
+        env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity)))
+        assert stored_sample(env, activity) is None
+        await acknowledge(env, client, listener, worker)
+        assert env.request("GET", "/connection-plans/" + requested["id"])["status"] == "ready"
+        env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity)))
+        assert stored_sample(env, activity) is not None
+        pending = select_plan(env, device, [changed], revision=1)
+        assert stored_sample(env, activity) is not None
+        env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity), state="degraded"))
+        graph = env.request("GET", "/admin/network-activity")
+        assert {plan["id"] for plan in graph["plans"]} == {requested["id"], pending["id"]}
+        assert graph["devices"][0]["traffic"]["plan_id"] == requested["id"]
+        await acknowledge(env, client, listener, worker)
+        assert stored_sample(env, activity) is None
+        with env.runtime.db.sessions() as session:
+            activity["plan"] = session.get(ConnectionPlan, pending["id"])
+        env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity)))
+        assert stored_sample(env, activity) is not None
+        env.request("POST", "/connection-plans/" + pending["id"] + "/disconnect")
+        assert stored_sample(env, activity) is None
+        assert env.request("GET", "/admin/network-activity")["devices"][0]["traffic"] is None
 
 
 def test_device_observation_migration_preserves_existing_rows_and_backfills_null(env):

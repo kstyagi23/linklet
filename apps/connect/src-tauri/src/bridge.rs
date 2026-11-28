@@ -454,8 +454,8 @@ fn check_traffic_time(value: &str) -> Result<DateTime<FixedOffset>, BridgeError>
     {
         return Err(BridgeError::new("invalid_response"));
     }
-    let time = DateTime::parse_from_rfc3339(value)
-        .map_err(|_| BridgeError::new("invalid_response"))?;
+    let time =
+        DateTime::parse_from_rfc3339(value).map_err(|_| BridgeError::new("invalid_response"))?;
     if time.offset().local_minus_utc() != 0
         || time.timestamp() < 0
         || time.year() > 9999
@@ -801,15 +801,30 @@ mod tests {
         diagnostics.validate().unwrap();
         let serialized = serde_json::to_string(&diagnostics).unwrap();
         for forbidden in [
-            "should-never-cross", "private_key", "public_key", "access_token",
-            "signed_plan", "raw_transfer", "server_public_key", "ipc_token",
+            "should-never-cross",
+            "private_key",
+            "public_key",
+            "access_token",
+            "signed_plan",
+            "raw_transfer",
+            "server_public_key",
+            "ipc_token",
         ] {
             assert!(!serialized.contains(forbidden), "{forbidden}");
         }
         let public = serde_json::to_value(&diagnostics).unwrap();
-        assert_eq!(public["traffic"]["peers"][0]["rx_bytes"], "18446744073709551615");
-        assert_eq!(public["traffic"]["peers"][0]["tx_bytes"], "9007199254740992");
-        assert_eq!(public["traffic"]["peers"][0]["last_handshake_at"], serde_json::Value::Null);
+        assert_eq!(
+            public["traffic"]["peers"][0]["rx_bytes"],
+            "18446744073709551615"
+        );
+        assert_eq!(
+            public["traffic"]["peers"][0]["tx_bytes"],
+            "9007199254740992"
+        );
+        assert_eq!(
+            public["traffic"]["peers"][0]["last_handshake_at"],
+            serde_json::Value::Null
+        );
         assert_eq!(public["traffic"].as_object().unwrap().len(), 6);
         assert_eq!(public["traffic"]["peers"][0].as_object().unwrap().len(), 4);
         assert!(!diagnostics.native_verified);
@@ -830,9 +845,19 @@ mod tests {
             diagnostics.validate().unwrap();
             assert!(diagnostics.traffic.is_none());
             assert!(!diagnostics.native_verified);
-            assert!(matches!(diagnostics.status.state, ConnectionState::Disconnected));
-            assert_eq!(serde_json::to_value(&diagnostics).unwrap()["traffic"], serde_json::Value::Null);
-            assert!(!serde_json::to_string(&diagnostics).unwrap().contains("should-never-cross"));
+            assert!(matches!(
+                diagnostics.status.state,
+                ConnectionState::Disconnected
+            ));
+            assert_eq!(
+                serde_json::to_value(&diagnostics).unwrap()["traffic"],
+                serde_json::Value::Null
+            );
+            assert!(
+                !serde_json::to_string(&diagnostics)
+                    .unwrap()
+                    .contains("should-never-cross")
+            );
         }
     }
 
@@ -852,16 +877,24 @@ mod tests {
                 8 => value["traffic"]["peers"][0]["tx_bytes"] = json!("01"),
                 9 => {
                     let mut duplicate = value["traffic"]["peers"][0].clone();
-                    duplicate["vpn_id"] = json!(duplicate["vpn_id"].as_str().unwrap().to_uppercase());
-                    value["traffic"]["peers"].as_array_mut().unwrap().push(duplicate);
+                    duplicate["vpn_id"] =
+                        json!(duplicate["vpn_id"].as_str().unwrap().to_uppercase());
+                    value["traffic"]["peers"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(duplicate);
                 }
                 10 => {
                     let peer = value["traffic"]["peers"][0].clone();
-                    value["traffic"]["peers"] = serde_json::Value::Array((0..17).map(|id| {
-                        let mut row = peer.clone();
-                        row["vpn_id"] = json!(Uuid::from_u128(id).to_string());
-                        row
-                    }).collect());
+                    value["traffic"]["peers"] = serde_json::Value::Array(
+                        (0..17)
+                            .map(|id| {
+                                let mut row = peer.clone();
+                                row["vpn_id"] = json!(Uuid::from_u128(id).to_string());
+                                row
+                            })
+                            .collect(),
+                    );
                 }
                 11 => value["status"]["plan_id"] = serde_json::Value::Null,
                 12 => value["status"]["state"] = json!("disconnected"),
@@ -872,7 +905,17 @@ mod tests {
                 .map_or(true, |mut diagnostics| diagnostics.validate().is_err());
             assert!(invalid, "case {case}");
         }
-        for value in ["", "-1", "+1", "00", "1.0", "1e3", " 1", "1 ", "18446744073709551616"] {
+        for value in [
+            "",
+            "-1",
+            "+1",
+            "00",
+            "1.0",
+            "1e3",
+            " 1",
+            "1 ",
+            "18446744073709551616",
+        ] {
             assert!(check_traffic_total(value).is_err(), "{value}");
         }
         for value in ["0", "9007199254740992", "18446744073709551615"] {
@@ -883,26 +926,44 @@ mod tests {
     #[test]
     fn traffic_dates_are_utc_bounded_rfc3339_and_fresh_with_nullable_handshakes() {
         for time in [
-            "2026-11-28T09:00:00Z", "2026-11-28T09:00:00.123456789+00:00",
+            "2026-11-28T09:00:00Z",
+            "2026-11-28T09:00:00.123456789+00:00",
         ] {
             check_traffic_time(time).unwrap();
         }
         for time in [
-            "2026-11-28T09:00:00+01:00", "2026-11-28T09:00:00-00:00",
-            "2026-11-28t09:00:00Z", "2026-11-28T09:00:00z",
-            "2026-11-28T09:00:00.1234567890Z", "2026-11-28T09:00:00.Z",
-            "2026-02-30T09:00:00Z", "1969-12-31T23:59:59Z",
-            "2016-12-31T23:59:60Z", "should-never-cross",
+            "2026-11-28T09:00:00+01:00",
+            "2026-11-28T09:00:00-00:00",
+            "2026-11-28t09:00:00Z",
+            "2026-11-28T09:00:00z",
+            "2026-11-28T09:00:00.1234567890Z",
+            "2026-11-28T09:00:00.Z",
+            "2026-02-30T09:00:00Z",
+            "1969-12-31T23:59:59Z",
+            "2016-12-31T23:59:60Z",
+            "should-never-cross",
         ] {
             assert!(check_traffic_time(time).is_err(), "{time}");
         }
         for case in 0..5 {
             let mut value = diagnostics_fixture();
             match case {
-                0 => value["traffic"]["sampled_at"] = json!((Utc::now() - chrono::Duration::seconds(31)).to_rfc3339()),
-                1 => value["traffic"]["sampled_at"] = json!((Utc::now() + chrono::Duration::seconds(6)).to_rfc3339()),
-                2 => value["traffic"]["peers"][0]["last_handshake_at"] = json!((Utc::now() + chrono::Duration::seconds(6)).to_rfc3339()),
-                3 => value["status"]["expires_at"] = json!((Utc::now() - chrono::Duration::seconds(1)).to_rfc3339()),
+                0 => {
+                    value["traffic"]["sampled_at"] =
+                        json!((Utc::now() - chrono::Duration::seconds(31)).to_rfc3339())
+                }
+                1 => {
+                    value["traffic"]["sampled_at"] =
+                        json!((Utc::now() + chrono::Duration::seconds(6)).to_rfc3339())
+                }
+                2 => {
+                    value["traffic"]["peers"][0]["last_handshake_at"] =
+                        json!((Utc::now() + chrono::Duration::seconds(6)).to_rfc3339())
+                }
+                3 => {
+                    value["status"]["expires_at"] =
+                        json!((Utc::now() - chrono::Duration::seconds(1)).to_rfc3339())
+                }
                 4 => value["status"]["expires_at"] = serde_json::Value::Null,
                 _ => unreachable!(),
             }

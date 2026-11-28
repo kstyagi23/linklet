@@ -11,7 +11,8 @@ use crate::{
     ConnectError, Result,
     config::BackendConfig,
     model::{
-        Catalog, ConnectionState, DeviceView, LoginRequest, SafeError, SecretString, TrafficSnapshot,
+        Catalog, ConnectionState, DeviceView, LoginRequest, SafeError, SecretString,
+        TrafficSnapshot,
     },
     store::{StoredSession, reject_links},
 };

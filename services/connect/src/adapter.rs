@@ -898,8 +898,8 @@ impl NetworkAdapter for NativeAdapter {
             .try_lock()
             .map_err(|_| ConnectError::new("diagnostics_unavailable"))?;
         let generation = self.counter_generation.load(Ordering::SeqCst);
-        let plan_hash = semantic_plan_hash(plan)
-            .map_err(|_| ConnectError::new("diagnostics_unavailable"))?;
+        let plan_hash =
+            semantic_plan_hash(plan).map_err(|_| ConnectError::new("diagnostics_unavailable"))?;
         let epoch = {
             let counters = self
                 .counters
@@ -965,9 +965,10 @@ impl NetworkAdapter for NativeAdapter {
             })
             .ok_or_else(|| ConnectError::new("diagnostics_unavailable"))?;
         if peers.iter().any(|peer| {
-            counters.previous.get(&peer.vpn_id).is_some_and(|(rx, tx)| {
-                peer.rx_bytes < *rx || peer.tx_bytes < *tx
-            })
+            counters
+                .previous
+                .get(&peer.vpn_id)
+                .is_some_and(|(rx, tx)| peer.rx_bytes < *rx || peer.tx_bytes < *tx)
         }) {
             counters.counter_epoch = Uuid::new_v4();
             counters.started_at = sampled_tick;
@@ -1058,8 +1059,7 @@ pub fn parse_diagnostics(
     if plan.gateways.is_empty()
         || plan.gateways.len() > MAX_TRAFFIC_PEERS
         || plan.gateways.iter().any(|gateway| {
-            Uuid::parse_str(&gateway.vpn_id).is_err()
-                || !ids.insert(gateway.vpn_id.as_str())
+            Uuid::parse_str(&gateway.vpn_id).is_err() || !ids.insert(gateway.vpn_id.as_str())
         })
     {
         return Err(ConnectError::new("diagnostics_unavailable"));

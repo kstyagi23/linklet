@@ -334,21 +334,29 @@ fn heartbeat_traffic_has_exact_decimal_totals_and_no_optional_zero_sample() {
         state: ConnectionState::Connected,
         traffic: None,
     };
-    assert!(serde_json::to_value(&heartbeat).unwrap().get("traffic").is_none());
+    assert!(
+        serde_json::to_value(&heartbeat)
+            .unwrap()
+            .get("traffic")
+            .is_none()
+    );
     let traffic = traffic_fixture(&id(101));
     heartbeat.traffic = Some(traffic.clone());
     let value = serde_json::to_value(&heartbeat).unwrap();
-    assert_eq!(value["traffic"], json!({
-        "schema_version": 1,
-        "plan_id": id(101),
-        "counter_epoch": traffic.counter_epoch,
-        "sampled_at": traffic.sampled_at,
-        "sample_tick_ms": 9_007_199_254_740_991u64,
-        "peers": [{
-            "vpn_id": id(31), "last_handshake_at": null,
-            "rx_bytes": "18446744073709551615", "tx_bytes": "9007199254740992"
-        }]
-    }));
+    assert_eq!(
+        value["traffic"],
+        json!({
+            "schema_version": 1,
+            "plan_id": id(101),
+            "counter_epoch": traffic.counter_epoch,
+            "sampled_at": traffic.sampled_at,
+            "sample_tick_ms": 9_007_199_254_740_991u64,
+            "peers": [{
+                "vpn_id": id(31), "last_handshake_at": null,
+                "rx_bytes": "18446744073709551615", "tx_bytes": "9007199254740992"
+            }]
+        })
+    );
     assert_eq!(value.as_object().unwrap().len(), 4);
     assert_eq!(value["traffic"].as_object().unwrap().len(), 6);
     assert_eq!(value["traffic"]["peers"][0].as_object().unwrap().len(), 4);

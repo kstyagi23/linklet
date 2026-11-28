@@ -1203,10 +1203,7 @@ impl Service {
             let Ok(_poll) = self.diagnostic_poll.try_lock() else {
                 return Ok(self.empty_diagnostics().await);
             };
-            let sample = self
-                .adapter
-                .diagnostics_snapshot(&active.signed.plan)
-                .await;
+            let sample = self.adapter.diagnostics_snapshot(&active.signed.plan).await;
             let sample = match sample {
                 Ok(sample) => sample,
                 Err(_) => {
@@ -1238,9 +1235,10 @@ impl Service {
             || status.plan_id.as_ref() != Some(&active.signed.plan.plan_id)
             || status.revision != Some(active.signed.plan.revision)
             || status.expires_at != Some(active.signed.plan.expires_at)
-            || sample.traffic.as_ref().is_some_and(|traffic| {
-                self.adapter.counter_epoch() != Some(traffic.counter_epoch)
-            })
+            || sample
+                .traffic
+                .as_ref()
+                .is_some_and(|traffic| self.adapter.counter_epoch() != Some(traffic.counter_epoch))
         {
             return Ok(self.empty_diagnostics().await);
         }
