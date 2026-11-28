@@ -31,6 +31,60 @@ Current development scope is **Linklet Console**, **Linklet Node**, and **Linkle
 
 ## Local Development
 
+### Automatic Launcher
+
+Use the root launcher instead of manually installing dependencies and bootstrapping:
+
+```powershell
+.\launch.ps1 --default-admin-email admin@example.com
+```
+
+```bash
+bash ./launch.sh --default-admin-email admin@example.com
+```
+
+If no owner exists and a password is not supplied, an interactive terminal receives a hidden prompt. No known default password is generated. An active Conda environment is preferred and receives additive Python dependency installation; unrelated Conda packages are not removed. Without Conda, the control-plane project venv is used.
+
+The launcher checks dependency versions, ports, TLS requirements, startup material, and migrations before starting the API, mTLS worker listener, and built Console. It serves the dashboard and proxies API requests on the same origin, so host/port changes do not leave a hard-coded browser API URL. Ctrl+C stops only its owned processes.
+
+| Flag | Purpose |
+|---|---|
+| `--host` | Bind API, worker listener, and dashboard to the specified IP or localhost |
+| `--server-port`, `--dashboard-port`, `--worker-port` | Set distinct service ports |
+| `--public-host`, `--public-url` | Advertise the real browser hostname/origin; wildcard binding requires one |
+| `--environment development/production` | Select explicit deployment safety rules |
+| `--default-admin-email` | Create/update the managed default account, preserving its ID and unrelated accounts |
+| `--default-admin-password` | Explicit password argument; prefer the protected environment/file alternatives |
+| `--default-admin-password-env`, `--default-admin-password-file` | Read a password without copying it into child process arguments/logs |
+| `--enable-mfa`, `--mfa-output` | Require/provision MFA once; output only the protected setup file path, never the seed |
+| `--organization-id`, `--organization-name`, `--default-admin-name` | Select the tenant and administrator identity explicitly |
+| `--state-dir`, `--database-url` | Select protected state and database; prefer `LINKLET_DATABASE_URL` for credentials |
+| `--tls-cert`, `--tls-key`, `--api-ca`, `--self-signed` | Configure verified HTTPS and trust; local CA is preserved |
+| `--smtp-host`, `--smtp-from`, `--smtp-port` | Supply production email settings, with other secrets through environment |
+| `--ignore-conda`, `--python`, `--upgrade-conda` | Override environment selection or explicitly authorize an incompatible Conda Python upgrade |
+| `--no-install`, `--no-system-install`, `--check-only` | Verify existing tools only, block system installers, or perform read-only preflight |
+| `--yes`, `--setup-only`, `--api-only`, `--open-browser` | Explicit installer consent, setup without persistent services, API only, or browser launch |
+| `--startup-timeout` | Bound service readiness waits |
+| `--wg`, `--wg-backend auto/native/docker` | Install/enroll/start one local worker/gateway without granting peer access |
+| `--wg-state-dir`, `--wg-endpoint`, `--wg-port`, `--wg-interface`, `--wg-server-address` | Configure protected worker identity, reachable UDP endpoint, and the owned interface |
+| `--wg-country-code` | Administrator location metadata; default `ZZ` is unknown, not a verified country exit |
+| `--wg-forwarding-mode`, `--wg-egress-interface`, `--enable-forwarding` | Routed/SNAT choice and explicit authorization for host forwarding changes |
+| `--wg-dry-run` | Explicit control simulation, never reported as active WireGuard |
+
+`--default-admin-email` and password flags authorize updates only to the managed default administrator. Identical reruns do not rotate its password/MFA or create extra organizations/workers. Conflicting accounts or ambiguous tenants fail with an actionable error rather than deleting or merging accounts. Changing real credentials revokes the old sessions/affected plans.
+
+Non-loopback development listeners use HTTPS. For example:
+
+```powershell
+.\launch.ps1 --host 0.0.0.0 --public-host localhost --server-port 8081 --dashboard-port 5174
+```
+
+Trust the displayed **public** local CA certificate on clients, or supply an administered TLS certificate/key. Never distribute the private CA key. Native production requires POSIX protected storage, PostgreSQL, SMTP, MFA, and verified TLS; Windows production remains a Linux/container deployment, not an insecure native fallback.
+
+`--wg` uses native Linux enforcement or a Linux Docker worker on Windows/macOS. Docker bridge mode needs a non-loopback host binding and verified `host.docker.internal` access; configure `--host 0.0.0.0 --public-host localhost` and the actual `--wg-endpoint` as needed. Native Linux requires root-authorized worker/system operations, systemd supervision, kernel WireGuard, and forwarding. Only the worker is elevated. Docker/virtualization installation may require explicit license/privilege approval or reboot; failure never falls back to fake connectivity. Existing WireGuard tunnels/firewall tables are not adopted or overwritten.
+
+### Manual Setup
+
 Install dependencies from the repository root:
 
 ```powershell

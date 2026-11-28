@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -25,7 +26,9 @@ SECRET = 'test-only credential "with spaces" & $not-expanded'
 
 
 def load_dependencies():
-    spec = importlib.util.spec_from_file_location("launcher_dependencies_test", ROOT / "scripts/dependencies.py")
+    spec = importlib.util.spec_from_file_location(
+        "launcher_dependencies_test", ROOT / "scripts/dependencies.py"
+    )
     assert spec and spec.loader
     result = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(result)
@@ -77,29 +80,70 @@ class FakeTools:
         self.docker_os = "linux"
         self.esbuild_failures = 0
         self.calls = []
-        self.paths = {name: str(root / "fake-bin" / name) for name in
-                      ("uv", "node", "npm", "npm.cmd", "cargo", "rustc", "cc", "make", "pkg-config", "cmake", "docker")}
-        self.requirements = f"demo==1.5 \\\n+    --hash=sha256:{HASH}\n"
+        self.paths = {
+            name: str(root / "fake-bin" / name)
+            for name in (
+                "uv",
+                "node",
+                "npm",
+                "npm.cmd",
+                "cargo",
+                "rustc",
+                "cc",
+                "make",
+                "pkg-config",
+                "cmake",
+                "docker",
+            )
+        }
+        self.requirements = "demo==1.5 \\\n" + f"    --hash=sha256:{HASH}\n"
         self._write_python(self.project / ".venv")
-        (root / "Cargo.toml").write_text('[workspace.package]\nrust-version = "1.89"\n', encoding="utf-8")
-        self.package_json = {"name": "esbuild", "version": "0.28.2", "scripts": {"postinstall": "node install.js"}}
+        (root / "Cargo.toml").write_text(
+            '[workspace.package]\nrust-version = "1.89"\n', encoding="utf-8"
+        )
+        self.package_json = {
+            "name": "esbuild",
+            "version": "0.28.2",
+            "scripts": {"postinstall": "node install.js"},
+        }
         self.script = b"// authenticated test-only esbuild installer\n"
-        self.esbuild_archive = tar_bytes([
-            ("package/install.js", self.script, "file"),
-            ("package/package.json", json.dumps(self.package_json).encode(), "file"),
-        ])
-        integrity = "sha512-" + base64.b64encode(hashlib.sha512(self.esbuild_archive).digest()).decode()
+        self.esbuild_archive = tar_bytes(
+            [
+                ("package/install.js", self.script, "file"),
+                (
+                    "package/package.json",
+                    json.dumps(self.package_json).encode(),
+                    "file",
+                ),
+            ]
+        )
+        integrity = (
+            "sha512-"
+            + base64.b64encode(hashlib.sha512(self.esbuild_archive).digest()).decode()
+        )
         self.lock = {
             "lockfileVersion": 3,
             "packages": {
                 "": {"devDependencies": {"esbuild": "0.28.2"}},
-                "node_modules/esbuild": {"version": "0.28.2", "resolved": "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz",
-                                         "integrity": integrity, "hasInstallScript": True},
-                "node_modules/@esbuild/win32-x64": {"version": "0.28.2", "os": ["win32"], "cpu": ["x64"], "optional": True,
-                                                    "resolved": "https://registry.npmjs.org/@esbuild/win32-x64/-/win32-x64-0.28.2.tgz", "integrity": "sha512-" + "YQ=="},
+                "node_modules/esbuild": {
+                    "version": "0.28.2",
+                    "resolved": "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz",
+                    "integrity": integrity,
+                    "hasInstallScript": True,
+                },
+                "node_modules/@esbuild/win32-x64": {
+                    "version": "0.28.2",
+                    "os": ["win32"],
+                    "cpu": ["x64"],
+                    "optional": True,
+                    "resolved": "https://registry.npmjs.org/@esbuild/win32-x64/-/win32-x64-0.28.2.tgz",
+                    "integrity": "sha512-" + "YQ==",
+                },
             },
         }
-        (root / "package.json").write_text(json.dumps({"devDependencies": {"esbuild": "0.28.2"}}), encoding="utf-8")
+        (root / "package.json").write_text(
+            json.dumps({"devDependencies": {"esbuild": "0.28.2"}}), encoding="utf-8"
+        )
         self.write_lock()
         self.write_node_tree()
 
@@ -108,21 +152,33 @@ class FakeTools:
         (prefix / "python.exe").write_text("mock interpreter", encoding="utf-8")
 
     def write_lock(self):
-        (self.root / "package-lock.json").write_text(json.dumps(self.lock), encoding="utf-8")
+        (self.root / "package-lock.json").write_text(
+            json.dumps(self.lock), encoding="utf-8"
+        )
 
     def write_node_tree(self):
         node_modules = self.root / "node_modules"
         node_modules.mkdir(exist_ok=True)
-        (node_modules / ".package-lock.json").write_text(json.dumps(self.lock), encoding="utf-8")
+        (node_modules / ".package-lock.json").write_text(
+            json.dumps(self.lock), encoding="utf-8"
+        )
         for key, record in self.lock["packages"].items():
             if not key:
                 continue
             directory = self.root / key
             directory.mkdir(parents=True, exist_ok=True)
-            package = self.package_json if key == "node_modules/esbuild" else {"version": record["version"]}
-            (directory / "package.json").write_text(json.dumps(package), encoding="utf-8")
+            package = (
+                self.package_json
+                if key == "node_modules/esbuild"
+                else {"version": record["version"]}
+            )
+            (directory / "package.json").write_text(
+                json.dumps(package), encoding="utf-8"
+            )
         (node_modules / "esbuild/install.js").write_bytes(self.script)
-        (node_modules / "@esbuild/win32-x64/esbuild.exe").write_bytes(b"mock platform binary")
+        (node_modules / "@esbuild/win32-x64/esbuild.exe").write_bytes(
+            b"mock platform binary"
+        )
 
     def which(self, name, path=None):
         return self.paths.get(name)
@@ -131,19 +187,42 @@ class FakeTools:
         prefix = self.prefix
         if self.module._same_path(executable, self.project / ".venv/python.exe"):
             prefix = self.project / ".venv"
-        if os.environ.get("CONDA_PREFIX") and self.module._same_path(executable, Path(os.environ["CONDA_PREFIX"]) / "python.exe"):
+        if os.environ.get("CONDA_PREFIX") and self.module._same_path(
+            executable, Path(os.environ["CONDA_PREFIX"]) / "python.exe"
+        ):
             prefix = Path(os.environ["CONDA_PREFIX"])
         if self.prefix_override:
             prefix = self.prefix_override
         version = self.python_version
-        return {"version": version, "prefix": str(prefix), "executable": executable,
-                "markers": {"python_version": ".".join(map(str, version[:2])), "python_full_version": ".".join(map(str, version)),
-                            "implementation_version": ".".join(map(str, version)), "sys_platform": "win32",
-                            "platform_machine": "AMD64", "platform_system": "Windows", "os_name": "nt", "extra": ""}}
+        return {
+            "version": version,
+            "prefix": str(prefix),
+            "executable": executable,
+            "markers": {
+                "python_version": ".".join(map(str, version[:2])),
+                "python_full_version": ".".join(map(str, version)),
+                "implementation_version": ".".join(map(str, version)),
+                "sys_platform": "win32",
+                "platform_machine": "AMD64",
+                "platform_system": "Windows",
+                "os_name": "nt",
+                "extra": "",
+            },
+        }
 
     def __call__(self, command, **kwargs):
-        assert isinstance(command, list) and all(isinstance(argument, str) for argument in command)
-        assert set(kwargs) == {"cwd", "env", "input", "text", "capture_output", "timeout", "check"}
+        assert isinstance(command, list) and all(
+            isinstance(argument, str) for argument in command
+        )
+        assert set(kwargs) == {
+            "cwd",
+            "env",
+            "input",
+            "text",
+            "capture_output",
+            "timeout",
+            "check",
+        }
         assert kwargs["cwd"] == str(self.root)
         assert kwargs["text"] and kwargs["capture_output"] and not kwargs["check"]
         assert kwargs["timeout"] > 0
@@ -152,11 +231,29 @@ class FakeTools:
         if self.module._PYTHON_PROBE in command:
             output = json.dumps(self.report(command[0]))
         elif self.module._PACKAGE_PROBE in command:
-            project = {"url": self.project.as_uri(), "dir_info": {"editable": self.editable}}
-            origin = self.project / "src/linklet_control/__init__.py" if self.import_matches else self.root / "unrelated/__init__.py"
-            output = json.dumps({"versions": {"demo": self.metadata_version if self.installed_python else None,
-                                               "linklet-control-plane": "0.1.0" if self.installed_python else None},
-                                 "project": project, "import_path": str(origin)})
+            project = {
+                "url": self.project.as_uri(),
+                "dir_info": {"editable": self.editable},
+            }
+            origin = (
+                self.project / "src/linklet_control/__init__.py"
+                if self.import_matches
+                else self.root / "unrelated/__init__.py"
+            )
+            output = json.dumps(
+                {
+                    "versions": {
+                        "demo": self.metadata_version
+                        if self.installed_python
+                        else None,
+                        "linklet-control-plane": "0.1.0"
+                        if self.installed_python
+                        else None,
+                    },
+                    "project": project,
+                    "import_path": str(origin),
+                }
+            )
         elif "export" in command:
             output = self.requirements
         elif "venv" in command:
@@ -176,7 +273,9 @@ class FakeTools:
             output = json.dumps(self.docker_os)
         elif "toolchain" in command:
             self.cargo_version = self.rustc_version = "1.89.0"
-        elif "install" in command and any("Python.Python" in argument for argument in command):
+        elif "install" in command and any(
+            "Python.Python" in argument for argument in command
+        ):
             self.python_version = [3, 11, 9]
             self.paths["python"] = self.base_python
         elif "install" in command and "python=3.11" in command:
@@ -195,7 +294,9 @@ class FakeTools:
                 output = "rustc " + self.rustc_version
             else:
                 output = "tool 1.0.0"
-        return subprocess.CompletedProcess(command, code, output, SECRET if code else "")
+        return subprocess.CompletedProcess(
+            command, code, output, SECRET if code else ""
+        )
 
 
 @pytest.fixture
@@ -206,9 +307,10 @@ def sandbox(tmp_path, monkeypatch):
     (project / "src/linklet_control/__init__.py").write_text("", encoding="utf-8")
     (project / "pyproject.toml").write_text(
         '[project]\nname = "linklet-control-plane"\nversion = "0.1.0"\n'
-        'requires-python = ">=3.11"\ndependencies = ["demo>=1,<2"]\n', encoding="utf-8"
+        'requires-python = ">=3.11"\ndependencies = ["demo>=1,<2"]\n',
+        encoding="utf-8",
     )
-    (project / "uv.lock").write_text('version = 1\n', encoding="utf-8")
+    (project / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     tools = FakeTools(dependencies, tmp_path)
     monkeypatch.setattr(dependencies.sys, "executable", tools.base_python)
     monkeypatch.setattr(dependencies.shutil, "which", tools.which)
@@ -219,10 +321,22 @@ def sandbox(tmp_path, monkeypatch):
         if key.startswith("CONDA_"):
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("PATH", str(tmp_path / "fake-bin"))
-    monkeypatch.setattr(dependencies, "_download", lambda *_, **__: pytest.fail("Unmocked download"))
-    options = {"root_dir": tmp_path, "environment": "development", "python": None, "api_only": True,
-               "ignore_conda": False, "no_install": False, "no_system_install": False, "yes": False,
-               "check_only": False, "wg": False, "worker_backend": "auto"}
+    monkeypatch.setattr(
+        dependencies, "_download", lambda *_, **__: pytest.fail("Unmocked download")
+    )
+    options = {
+        "root_dir": tmp_path,
+        "environment": "development",
+        "python": None,
+        "api_only": True,
+        "ignore_conda": False,
+        "no_install": False,
+        "no_system_install": False,
+        "yes": False,
+        "check_only": False,
+        "wg": False,
+        "worker_backend": "auto",
+    }
     return dependencies, tools, options
 
 
@@ -231,15 +345,21 @@ def commands(tools, token):
 
 
 def snapshot(root):
-    return {str(path.relative_to(root)): (path.read_bytes(), path.stat().st_mtime_ns)
-            for path in root.rglob("*") if path.is_file()}
+    return {
+        str(path.relative_to(root)): (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in root.rglob("*")
+        if path.is_file()
+    }
 
 
 def test_standard_library_only_imports():
     tree = ast.parse((ROOT / "scripts/dependencies.py").read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            assert all(alias.name.split(".")[0] in sys.stdlib_module_names for alias in node.names)
+            assert all(
+                alias.name.split(".")[0] in sys.stdlib_module_names
+                for alias in node.names
+            )
         elif isinstance(node, ast.ImportFrom):
             assert node.module.split(".")[0] in sys.stdlib_module_names
 
@@ -247,12 +367,26 @@ def test_standard_library_only_imports():
 def test_exact_api_and_private_project_venv(sandbox):
     dependencies, tools, options = sandbox
     result = dependencies.prepare_dependencies(options, tools)
-    assert set(result) == {"python", "uv_command", "npm", "node", "cargo_path", "docker_path", "env", "conda_active", "environment_prefix"}
+    assert set(result) == {
+        "python",
+        "uv_command",
+        "npm",
+        "node",
+        "cargo_path",
+        "docker_path",
+        "env",
+        "conda_active",
+        "environment_prefix",
+    }
     assert result["python"] == str(tools.project / ".venv/python.exe")
     assert result["environment_prefix"] == str(tools.project / ".venv")
     assert result["uv_command"] == [tools.paths["uv"], "--no-config"]
     assert result["env"]["UV_PROJECT_ENVIRONMENT"] == result["environment_prefix"]
-    assert not result["conda_active"] and result["node"] is None and result["cargo_path"] is None
+    assert (
+        not result["conda_active"]
+        and result["node"] is None
+        and result["cargo_path"] is None
+    )
     assert not commands(tools, "install")
 
 
@@ -270,7 +404,12 @@ def test_conda_active_additive_and_current_editable(sandbox, monkeypatch, capsys
     assert len(install) == 1
     assert install[0][install[0].index("--python") + 1] == result["python"]
     assert "-e" in install[0] and "-r" in install[0] and "--no-deps" in install[0]
-    assert all("sync" not in command and "--system" not in command and "--upgrade" not in command for command, _ in tools.calls)
+    assert all(
+        "sync" not in command
+        and "--system" not in command
+        and "--upgrade" not in command
+        for command, _ in tools.calls
+    )
     assert "UV_PROJECT_ENVIRONMENT" not in result["env"]
     assert "conda with spaces" in capsys.readouterr().out
 
@@ -305,10 +444,17 @@ def test_conda_ignore_is_explicit_and_project_scoped(sandbox, monkeypatch):
     assert os.environ["CONDA_DEFAULT_ENV"] == "unrelated"
 
 
-@pytest.mark.parametrize("flags", [{}, {"yes": True}, {"upgrade_conda": True},
-                                    {"yes": True, "upgrade_conda": True, "no_install": True},
-                                    {"yes": True, "upgrade_conda": True, "check_only": True},
-                                    {"yes": True, "upgrade_conda": True, "help": True}])
+@pytest.mark.parametrize(
+    "flags",
+    [
+        {},
+        {"yes": True},
+        {"upgrade_conda": True},
+        {"yes": True, "upgrade_conda": True, "no_install": True},
+        {"yes": True, "upgrade_conda": True, "check_only": True},
+        {"yes": True, "upgrade_conda": True, "help": True},
+    ],
+)
 def test_old_conda_requires_explicit_mutating_consent(sandbox, monkeypatch, flags):
     dependencies, tools, options = sandbox
     prefix = tools.root / "conda"
@@ -334,7 +480,16 @@ def test_old_conda_explicit_upgrade_target_only(sandbox, monkeypatch):
     result = dependencies.prepare_dependencies(options, tools)
     assert result["conda_active"]
     upgrade = commands(tools, "python=3.11")
-    assert upgrade == [[str(tools.root / "conda.exe"), "install", "--prefix", str(prefix), "python=3.11", "--yes"]]
+    assert upgrade == [
+        [
+            str(tools.root / "conda.exe"),
+            "install",
+            "--prefix",
+            str(prefix),
+            "python=3.11",
+            "--yes",
+        ]
+    ]
 
 
 @pytest.mark.parametrize("mode", ["no_install", "check_only", "help"])
@@ -346,7 +501,11 @@ def test_read_only_verifies_without_writes(sandbox, mode):
     result = dependencies.prepare_dependencies(options, tools)
     assert result["node"] and result["npm"]
     assert snapshot(tools.root) == before
-    assert not commands(tools, "install") and not commands(tools, "ci") and not commands(tools, "venv")
+    assert (
+        not commands(tools, "install")
+        and not commands(tools, "ci")
+        and not commands(tools, "venv")
+    )
 
 
 @pytest.mark.parametrize("mode", ["no_install", "check_only", "help"])
@@ -369,11 +528,17 @@ def test_frozen_lock_digest_cache_still_checks_metadata(sandbox):
     tools.metadata_version = "1.4"
     dependencies.prepare_dependencies(options, tools)
     assert len(commands(tools, "export")) == 1 and len(commands(tools, "install")) == 1
-    (tools.project / "uv.lock").write_text("version = 1\nrevision = 2\n", encoding="utf-8")
+    (tools.project / "uv.lock").write_text(
+        "version = 1\nrevision = 2\n", encoding="utf-8"
+    )
     dependencies.prepare_dependencies(options, tools)
     assert len(commands(tools, "export")) == 2 and len(commands(tools, "install")) == 1
     for command in commands(tools, "export"):
-        assert "--frozen" in command and "--no-emit-project" in command and "--offline" in command
+        assert (
+            "--frozen" in command
+            and "--no-emit-project" in command
+            and "--offline" in command
+        )
 
 
 def test_tampered_export_cache_reexported(sandbox):
@@ -399,15 +564,25 @@ def test_python_provenance_and_bounds_are_verified(sandbox, kind):
         dependencies.prepare_dependencies(options, tools)
 
 
-@pytest.mark.parametrize(("version", "bounds", "expected"), [
-    ("47.2", ">=44,<48", True), ("48.0", ">=44,<48", False),
-    ("2.0.36", ">=2.0.36,<3", True), ("2.0.35", ">=2.0.36,<3", False),
-    ("3.0", ">=2.0.36,<3", False), ("22.12.0", ">=22.12", True),
-    ("22.11.9", ">=22.12", False), ("1.5", "~=1.4", True),
-    ("2.0", "~=1.4", False), ("1.4.2", "~=1.4.1", True),
-    ("1.5.0", "~=1.4.1", False), ("1.0rc1", ">=1.0", False),
-    ("1.0.post1", ">=1.0", True), ("3.14.5", "==3.14.*", True),
-])
+@pytest.mark.parametrize(
+    ("version", "bounds", "expected"),
+    [
+        ("47.2", ">=44,<48", True),
+        ("48.0", ">=44,<48", False),
+        ("2.0.36", ">=2.0.36,<3", True),
+        ("2.0.35", ">=2.0.36,<3", False),
+        ("3.0", ">=2.0.36,<3", False),
+        ("22.12.0", ">=22.12", True),
+        ("22.11.9", ">=22.12", False),
+        ("1.5", "~=1.4", True),
+        ("2.0", "~=1.4", False),
+        ("1.4.2", "~=1.4.1", True),
+        ("1.5.0", "~=1.4.1", False),
+        ("1.0rc1", ">=1.0", False),
+        ("1.0.post1", ">=1.0", True),
+        ("3.14.5", "==3.14.*", True),
+    ],
+)
 def test_version_bounds(version, bounds, expected):
     assert load_dependencies()._satisfies(version, bounds) is expected
 
@@ -415,10 +590,14 @@ def test_version_bounds(version, bounds, expected):
 def test_frozen_environment_markers_and_no_code_evaluation():
     dependencies = load_dependencies()
     markers = {"python_full_version": "3.11.9", "sys_platform": "win32"}
-    content = f"demo==1.5 ; python_full_version < '3.14' --hash=sha256:{HASH}\n" + \
-        f"demo==1.8 ; python_full_version >= '3.14' --hash=sha256:{HASH}\n"
+    content = (
+        f"demo==1.5 ; python_full_version < '3.14' --hash=sha256:{HASH}\n"
+        + f"demo==1.8 ; python_full_version >= '3.14' --hash=sha256:{HASH}\n"
+    )
     assert dependencies._required_versions(content, markers) == {"demo": "1.5"}
-    with pytest.raises(dependencies.DependencyError, match="unsupported environment marker"):
+    with pytest.raises(
+        dependencies.DependencyError, match="unsupported environment marker"
+    ):
         dependencies._marker_matches("__import__('os').system('not-executed')", markers)
     with pytest.raises(dependencies.DependencyError, match="SHA256"):
         dependencies._required_versions("demo==1.5\n", markers)
@@ -470,13 +649,17 @@ def test_python_bootstrap_official_manager_once(sandbox):
     options["yes"] = True
     result = dependencies.prepare_dependencies(options, tools)
     assert result["python"]
-    installers = [command for command, _ in tools.calls if "Python.Python.3.11" in command]
+    installers = [
+        command for command, _ in tools.calls if "Python.Python.3.11" in command
+    ]
     assert len(installers) == 1
     assert installers[0][installers[0].index("--source") + 1] == "winget"
     assert "--scope" in installers[0] and "--accept-package-agreements" in installers[0]
 
 
-@pytest.mark.parametrize("mode", ["no_install", "check_only", "no_system_install", "help"])
+@pytest.mark.parametrize(
+    "mode", ["no_install", "check_only", "no_system_install", "help"]
+)
 def test_missing_python_modes_never_install(sandbox, mode):
     dependencies, tools, options = sandbox
     tools.python_version = [3, 10, 8]
@@ -492,11 +675,17 @@ def test_current_dashboard_skips_install_and_verifies_esbuild(sandbox, monkeypat
     options["api_only"] = False
     monkeypatch.setenv("NODE_TLS_REJECT_UNAUTHORIZED", "0")
     result = dependencies.prepare_dependencies(options, tools)
-    assert result["node"] == tools.paths["node"] and result["npm"] == tools.paths["npm.cmd"]
+    assert (
+        result["node"] == tools.paths["node"]
+        and result["npm"] == tools.paths["npm.cmd"]
+    )
     assert not commands(tools, "ci")
     assert len(commands(tools, dependencies._ESBUILD_PROBE)) == 1
     assert os.environ["NODE_TLS_REJECT_UNAUTHORIZED"] == "0"
-    assert all(kwargs["env"]["NODE_TLS_REJECT_UNAUTHORIZED"] == "1" for _, kwargs in tools.calls)
+    assert all(
+        kwargs["env"]["NODE_TLS_REJECT_UNAUTHORIZED"] == "1"
+        for _, kwargs in tools.calls
+    )
 
 
 def test_api_only_needs_no_node_npm(sandbox):
@@ -524,7 +713,9 @@ def test_npm_cached_metadata_never_hides_corruption(sandbox):
     dependencies, tools, options = sandbox
     options["api_only"] = False
     dependencies.prepare_dependencies(options, tools)
-    (tools.root / "node_modules/esbuild/package.json").write_text('{"version":"0.0.1"}', encoding="utf-8")
+    (tools.root / "node_modules/esbuild/package.json").write_text(
+        '{"version":"0.0.1"}', encoding="utf-8"
+    )
     options["no_install"] = True
     with pytest.raises(dependencies.DependencyError, match="integrity lock"):
         dependencies.prepare_dependencies(options, tools)
@@ -535,31 +726,45 @@ def test_esbuild_repair_only_authenticated_install_script(sandbox, monkeypatch):
     dependencies, tools, options = sandbox
     options["api_only"] = False
     tools.esbuild_failures = 1
-    monkeypatch.setattr(dependencies, "_download", lambda *_args, **_kwargs: tools.esbuild_archive)
+    monkeypatch.setattr(
+        dependencies, "_download", lambda *_args, **_kwargs: tools.esbuild_archive
+    )
     dependencies.prepare_dependencies(options, tools)
     repair = commands(tools, str(tools.root / "node_modules/esbuild/install.js"))
-    assert repair == [[tools.paths["node"], str(tools.root / "node_modules/esbuild/install.js")]]
+    assert repair == [
+        [tools.paths["node"], str(tools.root / "node_modules/esbuild/install.js")]
+    ]
     assert len(commands(tools, dependencies._ESBUILD_PROBE)) == 2
     assert not commands(tools, "ci") and not commands(tools, "rebuild")
 
 
-@pytest.mark.parametrize("kind", ["bad-integrity", "changed-script", "changed-package", "foreign-url"])
+@pytest.mark.parametrize(
+    "kind", ["bad-integrity", "changed-script", "changed-package", "foreign-url"]
+)
 def test_esbuild_untrusted_repair_rejected(sandbox, monkeypatch, kind):
     dependencies, tools, options = sandbox
     options["api_only"] = False
     tools.esbuild_failures = 1
-    monkeypatch.setattr(dependencies, "_download", lambda *_args, **_kwargs: tools.esbuild_archive)
+    monkeypatch.setattr(
+        dependencies, "_download", lambda *_args, **_kwargs: tools.esbuild_archive
+    )
     if kind == "bad-integrity":
         tools.lock["packages"]["node_modules/esbuild"]["integrity"] = "sha512-YQ=="
         tools.write_lock()
         tools.write_node_tree()
     elif kind == "changed-script":
-        (tools.root / "node_modules/esbuild/install.js").write_text("arbitrary lifecycle", encoding="utf-8")
+        (tools.root / "node_modules/esbuild/install.js").write_text(
+            "arbitrary lifecycle", encoding="utf-8"
+        )
     elif kind == "changed-package":
         tools.package_json["unexpected"] = "mutated metadata"
-        (tools.root / "node_modules/esbuild/package.json").write_text(json.dumps(tools.package_json), encoding="utf-8")
+        (tools.root / "node_modules/esbuild/package.json").write_text(
+            json.dumps(tools.package_json), encoding="utf-8"
+        )
     else:
-        tools.lock["packages"]["node_modules/esbuild"]["resolved"] = "https://untrusted.invalid/esbuild.tgz"
+        tools.lock["packages"]["node_modules/esbuild"]["resolved"] = (
+            "https://untrusted.invalid/esbuild.tgz"
+        )
         tools.write_lock()
     with pytest.raises(dependencies.DependencyError):
         dependencies.prepare_dependencies(options, tools)
@@ -576,11 +781,15 @@ def test_read_only_does_not_run_esbuild_postinstall(sandbox):
 
 
 @pytest.mark.parametrize("system", ["Windows", "Darwin", "Linux"])
-def test_node_official_lts_selection_sha_and_private_extraction(sandbox, monkeypatch, system):
+def test_node_official_lts_selection_sha_and_private_extraction(
+    sandbox, monkeypatch, system
+):
     dependencies, tools, options = sandbox
     monkeypatch.setattr(dependencies.platform, "system", lambda: system)
     os_name = {"Windows": "win", "Darwin": "darwin", "Linux": "linux"}[system]
-    tag = {"Windows": "win-x64-zip", "Darwin": "osx-x64-tar", "Linux": "linux-x64"}[system]
+    tag = {"Windows": "win-x64-zip", "Darwin": "osx-x64-tar", "Linux": "linux-x64"}[
+        system
+    ]
     basename = f"node-v24.9.1-{os_name}-x64"
     filename = basename + (".zip" if system == "Windows" else ".tar.gz")
     if system == "Windows":
@@ -590,11 +799,17 @@ def test_node_official_lts_selection_sha_and_private_extraction(sandbox, monkeyp
             archive.writestr(basename + "/npm.cmd", b"mock npm")
         archive_bytes = output.getvalue()
     else:
-        archive_bytes = tar_bytes([(basename + "/bin/node", b"mock node", "file"),
-                                   (basename + "/bin/npm", b"mock npm", "file")])
-    index = [{"version": "v24.9.1", "lts": "Krypton", "files": [tag]},
-             {"version": "v25.0.0", "lts": False, "files": [tag]},
-             {"version": "v24.99.0", "lts": "Krypton", "files": ["other-os"]}]
+        archive_bytes = tar_bytes(
+            [
+                (basename + "/bin/node", b"mock node", "file"),
+                (basename + "/bin/npm", b"mock npm", "file"),
+            ]
+        )
+    index = [
+        {"version": "v24.9.1", "lts": "Krypton", "files": [tag]},
+        {"version": "v25.0.0", "lts": False, "files": [tag]},
+        {"version": "v24.99.0", "lts": "Krypton", "files": ["other-os"]},
+    ]
     downloads = []
 
     def download(url, destination=None, **kwargs):
@@ -602,7 +817,9 @@ def test_node_official_lts_selection_sha_and_private_extraction(sandbox, monkeyp
         if url.endswith("index.json"):
             value = json.dumps(index).encode()
         elif url.endswith("SHASUMS256.txt"):
-            value = f"{hashlib.sha256(archive_bytes).hexdigest()}  {filename}\n".encode()
+            value = (
+                f"{hashlib.sha256(archive_bytes).hexdigest()}  {filename}\n".encode()
+            )
         else:
             assert url.endswith(filename)
             value = archive_bytes
@@ -613,8 +830,12 @@ def test_node_official_lts_selection_sha_and_private_extraction(sandbox, monkeyp
 
     monkeypatch.setattr(dependencies, "_download", download)
     tools.node_version = "24.9.1"
-    node, npm = dependencies._portable_node(tools.root / ".linklet/tools", tools, tools.root, dependencies._child_env())
-    assert Path(node).is_relative_to(tools.root / ".linklet/tools") and Path(npm).is_file()
+    node, npm = dependencies._portable_node(
+        tools.root / ".linklet/tools", tools, tools.root, dependencies._child_env()
+    )
+    assert (
+        Path(node).is_relative_to(tools.root / ".linklet/tools") and Path(npm).is_file()
+    )
     assert all(url.startswith("https://nodejs.org/dist/") for url in downloads)
     assert any(url.endswith("SHASUMS256.txt") for url in downloads)
     assert (tools.root / ".linklet/tools" / basename / ".linklet-node.json").is_file()
@@ -634,11 +855,16 @@ def test_node_sha_failure_never_executes_archive(sandbox, monkeypatch):
     monkeypatch.setattr(dependencies, "_download", download)
     before = len(tools.calls)
     with pytest.raises(dependencies.DependencyError, match="SHA256"):
-        dependencies._portable_node(tools.root / ".linklet/tools", tools, tools.root, dependencies._child_env())
+        dependencies._portable_node(
+            tools.root / ".linklet/tools", tools, tools.root, dependencies._child_env()
+        )
     assert len(tools.calls) == before
 
 
-@pytest.mark.parametrize("name", ["../escape", "/absolute", "node/../../escape", "node/C:/escape", "node\\escape"])
+@pytest.mark.parametrize(
+    "name",
+    ["../escape", "/absolute", "node/../../escape", "node/C:/escape", "node\\escape"],
+)
 def test_tar_extraction_rejects_escaping_paths(tmp_path, name):
     dependencies = load_dependencies()
     archive = tmp_path / "test.tar.gz"
@@ -648,13 +874,16 @@ def test_tar_extraction_rejects_escaping_paths(tmp_path, name):
     assert not (tmp_path / "escape").exists()
 
 
-@pytest.mark.parametrize("entries", [
-    [("node/bin/npm", "../../../escape", "symlink")],
-    [("node/bin", "../../escape", "symlink"), ("node/bin/tool", b"no", "file")],
-    [("node/file", "/etc/passwd", "hardlink")],
-    [("node/fifo", b"", "fifo")],
-    [("node/bin/a", "b", "symlink"), ("node/bin/b", "a", "symlink")],
-])
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [("node/bin/npm", "../../../escape", "symlink")],
+        [("node/bin", "../../escape", "symlink"), ("node/bin/tool", b"no", "file")],
+        [("node/file", "/etc/passwd", "hardlink")],
+        [("node/fifo", b"", "fifo")],
+        [("node/bin/a", "b", "symlink"), ("node/bin/b", "a", "symlink")],
+    ],
+)
 def test_tar_symlinks_hardlinks_special_and_cycles_rejected(tmp_path, entries):
     dependencies = load_dependencies()
     archive = tmp_path / "test.tar.gz"
@@ -666,8 +895,14 @@ def test_tar_symlinks_hardlinks_special_and_cycles_rejected(tmp_path, entries):
 def test_tar_internal_npm_symlink_is_contained(tmp_path):
     dependencies = load_dependencies()
     archive = tmp_path / "node.tar.gz"
-    archive.write_bytes(tar_bytes([("node/lib/npm.js", b"verified content", "file"),
-                                   ("node/bin/npm", "../lib/npm.js", "symlink")]))
+    archive.write_bytes(
+        tar_bytes(
+            [
+                ("node/lib/npm.js", b"verified content", "file"),
+                ("node/bin/npm", "../lib/npm.js", "symlink"),
+            ]
+        )
+    )
     try:
         root = dependencies._extract_archive(archive, tmp_path / "output", "node")
     except OSError as error:
@@ -689,10 +924,18 @@ def test_zip_extraction_rejects_symlink_and_traversal(tmp_path):
         dependencies._extract_archive(archive, tmp_path / "output", "node")
 
 
-@pytest.mark.parametrize("url", ["http://nodejs.org/dist/file", "https://evil.invalid/file", "https://user:password@nodejs.org/dist/file"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://nodejs.org/dist/file",
+        "https://evil.invalid/file",
+        "https://user:password@nodejs.org/dist/file",
+    ],
+)
 def test_unsigned_or_unverified_download_origins_rejected(url):
-    with pytest.raises(load_dependencies().DependencyError):
-        load_dependencies()._download(url)
+    dependencies = load_dependencies()
+    with pytest.raises(dependencies.DependencyError):
+        dependencies._download(url)
 
 
 def test_redirect_cannot_downgrade_tls_or_change_origin():
@@ -704,26 +947,72 @@ def test_redirect_cannot_downgrade_tls_or_change_origin():
             handler.redirect_request(request, None, 302, "", {}, url)
 
 
-@pytest.mark.parametrize(("manager", "expected"), [
-    ("apt-get", ["wireguard-tools", "iproute2", "nftables", "procps", "util-linux", "systemd"]),
-    ("dnf", ["wireguard-tools", "iproute", "nftables", "procps-ng", "util-linux", "systemd"]),
-    ("pacman", ["wireguard-tools", "iproute2", "nftables", "procps-ng", "util-linux", "systemd"]),
-])
-def test_system_package_whitelist_distro_mapping_and_no_daemon(sandbox, monkeypatch, manager, expected):
+@pytest.mark.parametrize(
+    ("manager", "expected"),
+    [
+        (
+            "apt-get",
+            [
+                "wireguard-tools",
+                "iproute2",
+                "nftables",
+                "procps",
+                "util-linux",
+                "systemd",
+            ],
+        ),
+        (
+            "dnf",
+            [
+                "wireguard-tools",
+                "iproute",
+                "nftables",
+                "procps-ng",
+                "util-linux",
+                "systemd",
+            ],
+        ),
+        (
+            "pacman",
+            [
+                "wireguard-tools",
+                "iproute2",
+                "nftables",
+                "procps-ng",
+                "util-linux",
+                "systemd",
+            ],
+        ),
+    ],
+)
+def test_system_package_whitelist_distro_mapping_and_no_daemon(
+    sandbox, monkeypatch, manager, expected
+):
     dependencies, tools, options = sandbox
     monkeypatch.setattr(dependencies.platform, "system", lambda: "Linux")
     monkeypatch.setattr(dependencies.os, "geteuid", lambda: 1000, raising=False)
     tools.paths[manager] = str(tools.root / "mock-manager")
     tools.paths["sudo"] = str(tools.root / "mock-sudo")
     options["yes"] = True
-    dependencies.ensure_system_packages(["wireguard-tools", "iproute2", "nftables", "procps", "util-linux", "systemd"], options, tools)
+    dependencies.ensure_system_packages(
+        ["wireguard-tools", "iproute2", "nftables", "procps", "util-linux", "systemd"],
+        options,
+        tools,
+    )
     assert len(tools.calls) == 1
     command = tools.calls[0][0]
-    assert command[:2] == [tools.paths["sudo"], "-n"] and command[-len(expected):] == expected
-    assert "start" not in command and "enable" not in command and "update" not in command
+    assert (
+        command[:2] == [tools.paths["sudo"], "-n"]
+        and command[-len(expected) :] == expected
+    )
+    assert (
+        "start" not in command and "enable" not in command and "update" not in command
+    )
 
 
-@pytest.mark.parametrize("mode", ["no_install", "no_system_install", "check_only", "help"])
+@pytest.mark.parametrize(
+    "mode", ["no_install", "no_system_install", "check_only", "help"]
+)
 def test_system_installer_modes_and_unknown_packages_never_execute(sandbox, mode):
     dependencies, tools, options = sandbox
     options.update({mode: True, "yes": True})
@@ -746,12 +1035,16 @@ def test_native_cargo_minimum_and_compilers_not_needed_elsewhere(sandbox, monkey
     monkeypatch.setattr(dependencies.platform, "system", lambda: "Linux")
     options.update(wg=True, worker_backend="native")
     result = dependencies.prepare_dependencies(options, tools)
-    assert result["cargo_path"] == tools.paths["cargo"] and result["docker_path"] is None
+    assert (
+        result["cargo_path"] == tools.paths["cargo"] and result["docker_path"] is None
+    )
     assert not commands(tools, "install")
     assert any(command[0] == tools.paths["cc"] for command, _ in tools.calls)
 
 
-def test_old_cargo_read_only_rejects_without_global_default_changes(sandbox, monkeypatch):
+def test_old_cargo_read_only_rejects_without_global_default_changes(
+    sandbox, monkeypatch
+):
     dependencies, tools, options = sandbox
     monkeypatch.setattr(dependencies.platform, "system", lambda: "Linux")
     tools.cargo_version = tools.rustc_version = "1.88.0"
@@ -774,7 +1067,13 @@ def test_rustup_sha_failure_cannot_execute_or_change_user_default(sandbox, monke
 
     monkeypatch.setattr(dependencies, "_download", download)
     with pytest.raises(dependencies.DependencyError, match="SHA256"):
-        dependencies._prepare_cargo(tools.root / ".linklet/tools", options, tools, tools.root, dependencies._child_env())
+        dependencies._prepare_cargo(
+            tools.root / ".linklet/tools",
+            options,
+            tools,
+            tools.root,
+            dependencies._child_env(),
+        )
     assert not commands(tools, "--no-modify-path") and not commands(tools, "default")
 
 
@@ -790,8 +1089,12 @@ def test_windows_wg_checks_docker_linux_engine_not_cargo(sandbox):
     dependencies, tools, options = sandbox
     options["wg"] = True
     result = dependencies.prepare_dependencies(options, tools)
-    assert result["docker_path"] == tools.paths["docker"] and result["cargo_path"] is None
-    assert commands(tools, "info") and not any(command[0] == tools.paths["cargo"] for command, _ in tools.calls)
+    assert (
+        result["docker_path"] == tools.paths["docker"] and result["cargo_path"] is None
+    )
+    assert commands(tools, "info") and not any(
+        command[0] == tools.paths["cargo"] for command, _ in tools.calls
+    )
 
 
 @pytest.mark.parametrize("engine", ["windows", None])
@@ -801,17 +1104,25 @@ def test_docker_missing_or_wrong_daemon_clear_error_no_start_loop(sandbox, engin
     tools.docker_os = engine
     with pytest.raises(dependencies.DependencyError, match="Docker Linux engine"):
         dependencies.prepare_dependencies(options, tools)
-    assert len(commands(tools, "info")) == 1 and not commands(tools, "start") and not commands(tools, "install")
+    assert (
+        len(commands(tools, "info")) == 1
+        and not commands(tools, "start")
+        and not commands(tools, "install")
+    )
 
 
-def test_tool_subprocess_secret_redaction_and_generic_runner_failure(sandbox, monkeypatch, capsys):
+def test_tool_subprocess_secret_redaction_and_generic_runner_failure(
+    sandbox, monkeypatch, capsys
+):
     dependencies, tools, options = sandbox
     monkeypatch.setenv("LINKLET_BOOTSTRAP_PASSWORD", SECRET)
     monkeypatch.setenv("OTHER_TOKEN", SECRET)
     monkeypatch.setenv("NODE_OPTIONS", "--require untrusted.js")
     dependencies.prepare_dependencies(options, tools)
     for _, kwargs in tools.calls:
-        assert SECRET not in kwargs["env"].values() and "NODE_OPTIONS" not in kwargs["env"]
+        assert (
+            SECRET not in kwargs["env"].values() and "NODE_OPTIONS" not in kwargs["env"]
+        )
 
     def broken(*args, **kwargs):
         raise RuntimeError(SECRET)
@@ -848,14 +1159,18 @@ def wrapper_fixture(tmp_path, suffix):
     (root / "scripts/launch.py").write_text(
         "import json,os,sys\nfrom pathlib import Path\n"
         "Path(os.environ['WRAPPER_RECORD']).write_text(json.dumps({'argv':sys.argv[1:],'cwd':os.getcwd(),"
-        "'tls':os.environ.get('NODE_TLS_REJECT_UNAUTHORIZED')}))\nsys.exit(23)\n", encoding="utf-8"
+        "'tls':os.environ.get('NODE_TLS_REJECT_UNAUTHORIZED')}))\nsys.exit(23)\n",
+        encoding="utf-8",
     )
     return root
 
 
 def powershell_executable():
     if os.name == "nt":
-        path = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        path = (
+            Path(os.environ.get("SystemRoot", "C:/Windows"))
+            / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        )
         if path.is_file():
             return str(path)
     return shutil.which("pwsh")
@@ -874,13 +1189,51 @@ def test_wrappers_forward_all_argv_quoting_and_foreground_exit(tmp_path, suffix)
     executable = powershell_executable() if suffix == "ps1" else shell_executable()
     if not executable:
         pytest.skip(f"{suffix} interpreter unavailable")
-    arguments = ["--python", REAL_PYTHON, "--host", "0.0.0.0", "--wg", "--server-port", "9123",
-                 "--dashboard-port", "9234", "--environment", "development", "--enable-mfa",
-                 "--default-admin-name", "User With Spaces", "--default-admin-password", SECRET,
-                 "--state-dir", "C:\\folder with spaces\\", "--unknown-future-flag=kept", "", 'embedded"quote']
-    prefix = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"] if suffix == "ps1" else []
-    result = subprocess.run([executable, *prefix, str(root / f"launch.{suffix}"), *arguments],
-                            cwd=tmp_path, env=wrapper_environment(tmp_path), text=True, capture_output=True, timeout=40)
+    arguments = [
+        "--python",
+        REAL_PYTHON,
+        "--host",
+        "0.0.0.0",
+        "--wg",
+        "--server-port",
+        "9123",
+        "--dashboard-port",
+        "9234",
+        "--environment",
+        "development",
+        "--enable-mfa",
+        "--default-admin-name",
+        "User With Spaces",
+        "--default-admin-password",
+        SECRET,
+        "--state-dir",
+        "C:\\folder with spaces\\",
+        "--unknown-future-flag=kept",
+        "",
+        'embedded"quote',
+    ]
+    prefix = (
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+        if suffix == "ps1"
+        else []
+    )
+    command = [executable, *prefix, str(root / f"launch.{suffix}"), *arguments]
+    if suffix == "sh":
+        # MSYS' incoming Windows CRT argv rules differ from native Python's for
+        # unquoted embedded double quotes. Create the shell argv in the shell.
+        command = [
+            executable,
+            "-c",
+            shlex.join(["sh", str(root / "launch.sh"), *arguments]),
+        ]
+    result = subprocess.run(
+        command,
+        cwd=tmp_path,
+        env=wrapper_environment(tmp_path),
+        text=True,
+        capture_output=True,
+        timeout=40,
+    )
     assert result.returncode == 23, result.stderr
     record = json.loads((tmp_path / "argv.json").read_text(encoding="utf-8"))
     assert record["argv"] == arguments and record["tls"] == "1"
@@ -895,11 +1248,24 @@ def test_wrappers_invalid_conda_do_not_ignore_or_install(tmp_path, suffix):
         pytest.skip(f"{suffix} interpreter unavailable")
     env = wrapper_environment(tmp_path)
     env["CONDA_PREFIX"] = str(tmp_path / "invalid conda")
-    prefix = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"] if suffix == "ps1" else []
-    result = subprocess.run([executable, *prefix, str(root / f"launch.{suffix}"), "--yes", "--check-only"],
-                            cwd=tmp_path, env=env, text=True, capture_output=True, timeout=40)
+    prefix = (
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+        if suffix == "ps1"
+        else []
+    )
+    result = subprocess.run(
+        [executable, *prefix, str(root / f"launch.{suffix}"), "--yes", "--check-only"],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=40,
+    )
     assert result.returncode == 2 and "CONDA_PREFIX" in result.stderr
-    assert not (tmp_path / "argv.json").exists() and SECRET not in result.stdout + result.stderr
+    assert (
+        not (tmp_path / "argv.json").exists()
+        and SECRET not in result.stdout + result.stderr
+    )
 
 
 @pytest.mark.parametrize("suffix", ["ps1", "sh"])
@@ -910,18 +1276,40 @@ def test_wrappers_help_read_only_even_with_invalid_conda(tmp_path, suffix):
         pytest.skip(f"{suffix} interpreter unavailable")
     env = wrapper_environment(tmp_path)
     env["CONDA_PREFIX"] = str(tmp_path / "invalid conda")
-    prefix = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"] if suffix == "ps1" else []
-    result = subprocess.run([executable, *prefix, str(root / f"launch.{suffix}"), "--help", "--yes", "--upgrade-conda"],
-                            cwd=tmp_path, env=env, text=True, capture_output=True, timeout=40)
+    prefix = (
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+        if suffix == "ps1"
+        else []
+    )
+    result = subprocess.run(
+        [
+            executable,
+            *prefix,
+            str(root / f"launch.{suffix}"),
+            "--help",
+            "--yes",
+            "--upgrade-conda",
+        ],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=40,
+    )
     assert result.returncode == 0 and "--host" in result.stdout
-    assert not (tmp_path / "argv.json").exists() and SECRET not in result.stdout + result.stderr
+    assert (
+        not (tmp_path / "argv.json").exists()
+        and SECRET not in result.stdout + result.stderr
+    )
 
 
 def test_wrappers_are_thin_no_elevation_background_or_git_config():
     shell = (ROOT / "launch.sh").read_text(encoding="utf-8")
     powershell = (ROOT / "launch.ps1").read_text(encoding="utf-8")
     assert '"$ROOT/scripts/launch.py" "$@"' in shell and "exec env" in shell
-    assert "Start-Process" not in powershell.replace("# No Start-Process", "# No detached launcher")
+    assert "Start-Process" not in powershell.replace(
+        "# No Start-Process", "# No detached launcher"
+    )
     assert "$child.WaitForExit()" in powershell and "$forwardArguments" in powershell
     assert "param(" not in powershell.split("function", 1)[0]
     assert "--host" in powershell and "Invoke-Expression" not in powershell
