@@ -784,7 +784,7 @@ def test_read_only_does_not_run_esbuild_postinstall(sandbox):
 def test_node_official_lts_selection_sha_and_private_extraction(
     sandbox, monkeypatch, system
 ):
-    dependencies, tools, options = sandbox
+    dependencies, tools, _options = sandbox
     monkeypatch.setattr(dependencies.platform, "system", lambda: system)
     os_name = {"Windows": "win", "Darwin": "darwin", "Linux": "linux"}[system]
     tag = {"Windows": "win-x64-zip", "Darwin": "osx-x64-tar", "Linux": "linux-x64"}[
@@ -842,7 +842,7 @@ def test_node_official_lts_selection_sha_and_private_extraction(
 
 
 def test_node_sha_failure_never_executes_archive(sandbox, monkeypatch):
-    dependencies, tools, options = sandbox
+    dependencies, tools, _options = sandbox
 
     def download(url, destination=None, **kwargs):
         if url.endswith("index.json"):
@@ -1133,6 +1133,70 @@ def test_tool_subprocess_secret_redaction_and_generic_runner_failure(
     assert SECRET not in capsys.readouterr().out + capsys.readouterr().err
 
 
+def test_explicit_secret_env_names_and_linklet_config_never_reach_tools(sandbox, monkeypatch):
+    dependencies, tools, options = sandbox
+    monkeypatch.setenv("CUSTOM_SOURCE_NAME", SECRET)
+    monkeypatch.setenv("LINKLET_DATABASE_URL", "postgresql+psycopg://account:private-value@db/linklet")
+    monkeypatch.setenv("LINKLET_STATE_DIR", "must not reach installer")
+    monkeypatch.setenv("INSECURE_PASS", "true")
+    options["secret_env_names"] = ["CUSTOM_SOURCE_NAME"]
+    result = dependencies.prepare_dependencies(options, tools)
+    assert "CUSTOM_SOURCE_NAME" not in result["env"]
+    assert "LINKLET_DATABASE_URL" not in result["env"]
+    assert "INSECURE_PASS" not in result["env"]
+    for _, kwargs in tools.calls:
+        assert not any(key.startswith("LINKLET_") for key in kwargs["env"])
+        assert "CUSTOM_SOURCE_NAME" not in kwargs["env"]
+        assert SECRET not in kwargs["env"].values()
+    assert os.environ["CUSTOM_SOURCE_NAME"] == SECRET
+
+
+def test_version_probes_disable_automatic_manager_installs_and_bytecode(sandbox, monkeypatch):
+    dependencies, tools, options = sandbox
+    monkeypatch.setenv("RUSTUP_AUTO_INSTALL", "1")
+    monkeypatch.setenv("PYTHON_MANAGER_AUTOMATIC_INSTALL", "true")
+    options["check_only"] = True
+    result = dependencies.prepare_dependencies(options, tools)
+    for command, kwargs in tools.calls:
+        assert kwargs["env"]["RUSTUP_AUTO_INSTALL"] == "0"
+        assert kwargs["env"]["PYTHON_MANAGER_AUTOMATIC_INSTALL"] == "false"
+        if dependencies._PYTHON_PROBE in command or dependencies._PACKAGE_PROBE in command:
+            assert "-B" in command
+    assert result["env"]["RUSTUP_AUTO_INSTALL"] == "0"
+    assert os.environ["RUSTUP_AUTO_INSTALL"] == "1"
+
+
+def test_dependency_error_interface_and_stage_failure_redaction(sandbox):
+    dependencies, tools, options = sandbox
+
+    def broken(*args, **kwargs):
+        raise ValueError(SECRET)
+
+    with pytest.raises(dependencies.DependencyError) as error:
+        dependencies._run(broken, ["tool"], tools.root, {}, "Private installation")
+    assert error.value.code == "installer_failed"
+    assert error.value.message == str(error.value) and SECRET not in error.value.message
+
+
+def test_manifest_lock_bounds_mismatch_rejected_before_install(sandbox):
+    dependencies, tools, options = sandbox
+    tools.requirements = f"demo==2.0 --hash=sha256:{HASH}\n"
+    with pytest.raises(dependencies.DependencyError, match="committed uv.lock disagree") as error:
+        dependencies.prepare_dependencies(options, tools)
+    assert error.value.code == "dependency_lock_mismatch"
+    assert not commands(tools, "install")
+
+
+def test_npm_os_arch_libc_optional_filters(sandbox, monkeypatch):
+    dependencies, _tools, _options = sandbox
+    monkeypatch.setattr(dependencies.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(dependencies.platform, "machine", lambda: "x86_64")
+    assert dependencies._npm_platform_matches({"os": ["linux"], "cpu": ["x64"], "libc": ["glibc"]})
+    assert not dependencies._npm_platform_matches({"os": ["linux"], "cpu": ["x64"], "libc": ["musl"]})
+    assert not dependencies._npm_platform_matches({"os": ["!linux"]})
+    assert not dependencies._npm_platform_matches({"cpu": ["arm64"]})
+
+
 def test_tool_dir_cannot_escape_project_or_install_into_unrelated_scope(sandbox):
     dependencies, tools, options = sandbox
     options["tool_dir"] = tools.root / ".linklet/tools/../../outside"
@@ -1228,6 +1292,7 @@ def test_wrappers_forward_all_argv_quoting_and_foreground_exit(tmp_path, suffix)
         ]
     result = subprocess.run(
         command,
+        check=False,
         cwd=tmp_path,
         env=wrapper_environment(tmp_path),
         text=True,
@@ -1255,6 +1320,7 @@ def test_wrappers_invalid_conda_do_not_ignore_or_install(tmp_path, suffix):
     )
     result = subprocess.run(
         [executable, *prefix, str(root / f"launch.{suffix}"), "--yes", "--check-only"],
+        check=False,
         cwd=tmp_path,
         env=env,
         text=True,
@@ -1290,6 +1356,7 @@ def test_wrappers_help_read_only_even_with_invalid_conda(tmp_path, suffix):
             "--yes",
             "--upgrade-conda",
         ],
+        check=False,
         cwd=tmp_path,
         env=env,
         text=True,

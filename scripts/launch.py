@@ -90,12 +90,12 @@ def parser():
         "--organization-id",
         help="Select organization explicitly when more than one exists",
     )
-    result.add_argument("--organization-name", default="Development")
+    result.add_argument("--organization-name", help="Name for a new organization or explicit managed-organization update")
     result.add_argument(
         "--default-admin-email",
         help="Create/update only the managed default owner; preserve unrelated accounts",
     )
-    result.add_argument("--default-admin-name", default="Local Admin")
+    result.add_argument("--default-admin-name", help="Name for a new owner or explicit managed-owner update")
     passwords = result.add_mutually_exclusive_group()
     passwords.add_argument(
         "--default-admin-password",
@@ -804,14 +804,15 @@ def main() -> int:
                     "launcher_setup_required",
                     "First launch requires --default-admin-email and a password flag/environment variable or interactive hidden prompt",
                 )
-        admin_args = [
-            "launcher-admin",
-            *selection,
-            "--organization-name",
-            args.organization_name,
-            "--display-name",
-            args.default_admin_name,
-        ]
+        admin_args = ["launcher-admin", *selection]
+        if args.organization_name is not None:
+            admin_args.extend(["--organization-name", args.organization_name])
+        elif not status.get("organizations") and status.get("needs_admin"):
+            admin_args.extend(["--organization-name", "Development"])
+        if args.default_admin_name is not None:
+            admin_args.extend(["--display-name", args.default_admin_name])
+        elif status.get("needs_admin"):
+            admin_args.extend(["--display-name", "Local Admin"])
         if email:
             admin_args.extend(["--email", email])
         if args.enable_mfa or args.environment == "production":
@@ -930,7 +931,7 @@ def main() -> int:
             args.startup_timeout,
         )
         if args.wg:
-            from local_worker import LocalWorkerError, prepare_local_worker
+            from local_worker import LocalWorkerError, prepare_local_worker, wait_local_worker
 
             try:
                 worker = prepare_local_worker(options, env, python, run)
@@ -948,6 +949,7 @@ def main() -> int:
                 )
                 worker = prepare_local_worker(options, env, python, run)
             if not args.setup_only:
+                worker["ready_after"] = time.time()
                 supervisor.spawn(
                     worker["command"],
                     worker["env"],
@@ -956,29 +958,18 @@ def main() -> int:
                 deadline = time.monotonic() + args.startup_timeout
                 while time.monotonic() < deadline:
                     supervisor.check()
-                    observed = console(
-                        python,
-                        [
-                            "launcher-worker-status",
-                            "--organization-id",
-                            admin["organization_id"],
-                            "--instance-id",
-                            options["instance_id"],
-                        ],
-                        env,
-                    )
-                    if args.wg_dry_run and observed.get("last_seen_at"):
+                    observed = wait_local_worker(worker, options, env, python, run)
+                    health = observed["status"]
+                    if (
+                        args.wg_dry_run
+                        and health.get("control_connected")
+                        and health.get("fresh_heartbeat")
+                    ):
                         print(
                             "WireGuard control simulation only; no native peer/interface activation was acknowledged."
                         )
                         break
-                    if (
-                        observed.get("public_key_ready")
-                        and observed.get("applied_revision", 0)
-                        >= worker["desired_revision"]
-                        and observed.get("control_status")
-                        in {"online", "connected", "healthy"}
-                    ):
+                    if observed["ready"]:
                         break
                     time.sleep(0.5)
                 else:

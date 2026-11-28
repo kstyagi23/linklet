@@ -37,6 +37,7 @@ function Invoke-ForegroundChild {
     $start.RedirectStandardOutput = $Capture
     $start.RedirectStandardError = $Capture
     $start.EnvironmentVariables['NODE_TLS_REJECT_UNAUTHORIZED'] = '1'
+    $start.EnvironmentVariables['PYTHON_MANAGER_AUTOMATIC_INSTALL'] = 'false'
     if ($Capture) {
         foreach ($key in @($start.EnvironmentVariables.Keys)) {
             if ($key -match 'PASSWORD|TOKEN|SECRET|CREDENTIAL' -or $key -in @('PYTHONHOME', 'PYTHONPATH', 'NODE_OPTIONS')) {
@@ -79,7 +80,7 @@ function Get-PythonInfo {
     if (-not $Executable -or $Executable -like '*\Microsoft\WindowsApps\python*.exe') { return $null }
     try {
         $probe = 'import json,sys; print(json.dumps({"version":list(sys.version_info[:3]),"prefix":sys.prefix}))'
-        $result = Invoke-ForegroundChild $Executable ([string[]] @($PrefixArguments + @('-I', '-c', $probe)))
+        $result = Invoke-ForegroundChild $Executable ([string[]] @($PrefixArguments + @('-I', '-B', '-c', $probe)))
         if ($result.Code -eq 0) { return ConvertFrom-Json $result.Output }
     } catch { }
     return $null
@@ -249,7 +250,7 @@ try {
         }
     }
     $launcher = Join-Path $rootDirectory 'scripts\launch.py'
-    $result = Invoke-ForegroundChild $selection.Executable ([string[]] @($selection.Prefix + @($launcher) + $forwardArguments)) $false
+    $result = Invoke-ForegroundChild $selection.Executable ([string[]] @($selection.Prefix + @('-B', $launcher) + $forwardArguments)) $false
     exit $result.Code
 } catch {
     # Never print exceptions: native failures can include command lines/passwords.

@@ -130,6 +130,9 @@ def _child_env(options: dict | None = None) -> dict[str, str]:
         UV_PYTHON_DOWNLOADS="never",
         UV_NO_PROGRESS="1",
         PIP_DISABLE_PIP_VERSION_CHECK="1",
+        PIP_CONFIG_FILE=os.devnull,
+        RUSTUP_AUTO_INSTALL="0",
+        PYTHON_MANAGER_AUTOMATIC_INSTALL="false",
     )
     return env
 
@@ -200,7 +203,7 @@ def _probe_python(
 ) -> dict | None:
     result = _run(
         runner,
-        [*command, "-I", "-c", _PYTHON_PROBE],
+        [*command, "-I", "-B", "-c", _PYTHON_PROBE],
         root,
         env,
         "Python inspection",
@@ -504,7 +507,7 @@ def _uv(
         candidates.append([current])
     tool_python = _python_at(tool_dir / "uv-venv")
     if tool_python:
-        candidates.append([str(tool_python), "-I", "-m", "uv"])
+        candidates.append([str(tool_python), "-I", "-B", "-m", "uv"])
     for command in candidates:
         if _tool_version(command, MIN_UV, runner, root, env):
             return [*command, "--no-config"]
@@ -552,7 +555,7 @@ def _uv(
         "Private uv installation",
         timeout=600,
     )
-    command = [str(tool_python), "-I", "-m", "uv"]
+    command = [str(tool_python), "-I", "-B", "-m", "uv"]
     if not _tool_version(command, MIN_UV, runner, root, env):
         raise DependencyError(
             "The private uv installation did not provide a supported uv version."
@@ -679,7 +682,7 @@ def _python_packages_valid(
     names = sorted({*required, "linklet-control-plane"})
     result = _run(
         runner,
-        [python, "-I", "-c", _PACKAGE_PROBE],
+        [python, "-I", "-B", "-c", _PACKAGE_PROBE],
         root,
         env,
         "Python package inspection",
@@ -778,6 +781,18 @@ def _prepare_python(
         markers = report.get("markers", {})
     else:
         markers = base.get("markers", {})
+    for dependency in manifest["project"]["dependencies"]:
+        requirement, _, marker = dependency.partition(";")
+        if _marker_matches(marker.strip(), markers):
+            match = re.fullmatch(
+                r"([A-Za-z0-9][A-Za-z0-9_.-]*)(?:\[[^\]]+\])?\s*(.*)",
+                requirement.strip(),
+            )
+            if not match or not _satisfies(required.get(_name(match[1]), ""), match[2]):
+                raise DependencyError(
+                    "The project's dependencies and committed uv.lock disagree; update the lock explicitly before installing.",
+                    "dependency_lock_mismatch",
+                )
     if not _python_packages_valid(
         python, required, manifest, project, markers, runner, root, env
     ):
@@ -888,6 +903,12 @@ def _archive_path(name: str, destination: Path, expected_root: str) -> Path:
         )
     ):
         raise DependencyError("The dependency archive contains an unsafe path.")
+    if os.name == "nt" and any(
+        part.endswith((".", " "))
+        or re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", part, re.IGNORECASE)
+        for part in parts
+    ):
+        raise DependencyError("The dependency archive contains an unsafe Windows device/alias path.")
     target = destination.joinpath(*parts)
     try:
         target.resolve().relative_to((destination / expected_root).resolve())
@@ -1487,11 +1508,11 @@ def ensure_system_packages(
         return
     if _read_only(options) or options.get("no_system_install"):
         raise DependencyError(
-            "Required system prerequisites are missing; this mode forbids system installation."
+            "Missing system prerequisites: " + ", ".join(requested) + ". This mode forbids system installation."
         )
     if not options.get("yes"):
         raise DependencyError(
-            "Required system prerequisites need explicit --yes consent for OS package/license/permission changes; "
+            "Missing system prerequisites: " + ", ".join(requested) + ". Required system prerequisites need explicit --yes consent for OS package/license/permission changes; "
             "install them manually or rerun with that consent."
         )
     root = Path(options.get("root_dir") or ROOT).resolve()

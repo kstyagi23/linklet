@@ -256,5 +256,7 @@ def test_setup_only_does_not_spawn_servers_or_send_password_in_argv(
     assert module.main() == 0
     admin = next(entry for entry in calls if entry[0][0] == "launcher-admin")
     assert admin[1]["LINKLET_LAUNCH_ADMIN_PASSWORD"] == password
+    assert "--organization-name" not in admin[0]
+    assert "--display-name" not in admin[0]
     assert all(password not in " ".join(args) for args, _ in calls)
     assert password not in capsys.readouterr().out

@@ -61,16 +61,17 @@ clean_run() {
     env -i PATH="${PATH-}" HOME="${HOME-}" USER="${USER-}" \
         SYSTEMROOT="${SYSTEMROOT-${SystemRoot-}}" WINDIR="${WINDIR-}" \
         LOCALAPPDATA="${LOCALAPPDATA-}" TEMP="${TEMP-/tmp}" TMP="${TMP-/tmp}" \
-        LANG="${LANG-C}" NODE_TLS_REJECT_UNAUTHORIZED=1 "$@"
+        LANG="${LANG-C}" NODE_TLS_REJECT_UNAUTHORIZED=1 \
+        PYTHON_MANAGER_AUTOMATIC_INSTALL=false "$@"
 }
 
 PYTHON=
 PY_SWITCH=
 probe_python() {
     if [ -n "$PY_SWITCH" ]; then
-        clean_run "$PYTHON" "$PY_SWITCH" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1
+        clean_run "$PYTHON" "$PY_SWITCH" -I -B -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1
     else
-        clean_run "$PYTHON" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1
+        clean_run "$PYTHON" -I -B -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1
     fi
 }
 
@@ -108,7 +109,7 @@ if [ -n "${CONDA_PREFIX-}" ] && [ "$IGNORE_CONDA" = 0 ]; then
         if [ -f "$CONDA_PREFIX/$relative" ]; then PYTHON=$CONDA_PREFIX/$relative; break; fi
     done
     if [ -n "$PYTHON_OVERRIDE" ]; then PYTHON=$PYTHON_OVERRIDE; fi
-    if [ -z "$PYTHON" ] || ! clean_run "$PYTHON" -I -c 'import os,sys; sys.exit(os.path.normcase(os.path.realpath(sys.prefix)) != os.path.normcase(os.path.realpath(sys.argv[1])))' "$CONDA_PREFIX" >/dev/null 2>&1; then
+    if [ -z "$PYTHON" ] || ! clean_run "$PYTHON" -I -B -c 'import os,sys; sys.exit(os.path.normcase(os.path.realpath(sys.prefix)) != os.path.normcase(os.path.realpath(sys.argv[1])))' "$CONDA_PREFIX" >/dev/null 2>&1; then
         if [ "$HELP" = 1 ]; then bootstrap_help; fi
         fail 'The selected Python does not belong to CONDA_PREFIX. Repair/activate it or explicitly use --ignore-conda.'
     fi
@@ -182,6 +183,6 @@ elif ! select_fallback; then
 fi
 
 if [ -n "$PY_SWITCH" ]; then
-    exec env NODE_TLS_REJECT_UNAUTHORIZED=1 "$PYTHON" "$PY_SWITCH" "$ROOT/scripts/launch.py" "$@"
+    exec env NODE_TLS_REJECT_UNAUTHORIZED=1 PYTHON_MANAGER_AUTOMATIC_INSTALL=false "$PYTHON" "$PY_SWITCH" -B "$ROOT/scripts/launch.py" "$@"
 fi
-exec env NODE_TLS_REJECT_UNAUTHORIZED=1 "$PYTHON" "$ROOT/scripts/launch.py" "$@"
+exec env NODE_TLS_REJECT_UNAUTHORIZED=1 PYTHON_MANAGER_AUTOMATIC_INSTALL=false "$PYTHON" -B "$ROOT/scripts/launch.py" "$@"
