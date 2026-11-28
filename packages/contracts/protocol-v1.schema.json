@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:linklet:protocol:v1",
+  "title": "Linklet version 1 networking contracts",
+  "description": "Structural contract only. Trusted runtime validators additionally enforce canonical networks, ownership, overlap, expiry, revision, and signatures.",
+  "oneOf": [{ "$ref": "#/$defs/desired_state" }, { "$ref": "#/$defs/signed_plan" }],
+  "$defs": {
+    "id": { "type": "string", "format": "uuid" },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "public_key": { "type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$" },
+    "resource_rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["destination", "protocol", "action"],
+      "allOf": [{
+        "if": { "properties": { "protocol": { "enum": ["tcp", "udp"] } }, "required": ["protocol"] },
+        "then": { "required": ["port_from", "port_to"], "properties": { "port_from": { "type": "integer" }, "port_to": { "type": "integer" } } },
+        "else": { "properties": { "port_from": { "type": "null" }, "port_to": { "type": "null" } } }
+      }],
+      "properties": {
+        "destination": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "protocol": { "enum": ["tcp", "udp", "icmp"] },
+        "port_from": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 },
+        "port_to": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 },
+        "action": { "enum": ["allow", "deny"] }
+      }
+    },
+    "peer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["device_id", "public_key", "allowed_ips", "expires_at", "resources"],
+      "properties": {
+        "device_id": { "$ref": "#/$defs/id" },
+        "public_key": { "$ref": "#/$defs/public_key" },
+        "allowed_ips": { "type": "array", "minItems": 1, "maxItems": 1, "items": { "type": "string" } },
+        "expires_at": { "$ref": "#/$defs/timestamp" },
+        "resources": { "type": "array", "items": { "$ref": "#/$defs/resource_rule" } }
+      }
+    },
+    "desired_gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vpn_id", "interface_name", "listen_port", "server_address", "peers"],
+      "properties": {
+        "vpn_id": { "$ref": "#/$defs/id" },
+        "interface_name": { "type": "string", "pattern": "^llwg[A-Za-z0-9_]{1,11}$" },
+        "listen_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "server_address": { "type": "string", "maxLength": 64 },
+        "peers": { "type": "array", "items": { "$ref": "#/$defs/peer" } }
+      }
+    },
+    "desired_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "organization_id", "worker_id", "revision", "issued_at", "expires_at", "gateways"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "organization_id": { "$ref": "#/$defs/id" },
+        "worker_id": { "$ref": "#/$defs/id" },
+        "revision": { "type": "integer", "minimum": 0 },
+        "issued_at": { "$ref": "#/$defs/timestamp" },
+        "expires_at": { "$ref": "#/$defs/timestamp" },
+        "gateways": { "type": "array", "items": { "$ref": "#/$defs/desired_gateway" } }
+      }
+    },
+    "dns": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["suffix", "servers"],
+      "properties": {
+        "suffix": { "type": "string" },
+        "servers": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "plan_gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vpn_id", "worker_id", "endpoint", "server_public_key", "routes", "dns", "resources"],
+      "properties": {
+        "vpn_id": { "$ref": "#/$defs/id" },
+        "worker_id": { "$ref": "#/$defs/id" },
+        "endpoint": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "server_public_key": { "$ref": "#/$defs/public_key" },
+        "routes": { "type": "array", "items": { "type": "string", "maxLength": 64 } },
+        "dns": { "type": "array", "items": { "$ref": "#/$defs/dns" } },
+        "resources": { "type": "array", "items": { "$ref": "#/$defs/resource_rule" } }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "plan_id", "organization_id", "revision", "device_id", "device_public_key", "client_tunnel_address", "expires_at", "selected_configurations", "gateways", "policy_revision"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "plan_id": { "$ref": "#/$defs/id" },
+        "organization_id": { "$ref": "#/$defs/id" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "device_id": { "$ref": "#/$defs/id" },
+        "device_public_key": { "$ref": "#/$defs/public_key" },
+        "client_tunnel_address": { "type": "string", "maxLength": 64 },
+        "expires_at": { "$ref": "#/$defs/timestamp" },
+        "selected_configurations": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+        "gateways": { "type": "array", "items": { "$ref": "#/$defs/plan_gateway" } },
+        "policy_revision": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "signed_plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plan", "signature", "key_id"],
+      "properties": {
+        "plan": { "$ref": "#/$defs/plan" },
+        "signature": { "type": "string", "pattern": "^[A-Za-z0-9+/]{86}==$" },
+        "key_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    }
+  }
+}

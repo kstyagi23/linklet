@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-linklet-select"
+description = "Enables the linklet_select command without any pre-configured scope."
+commands.allow = ["linklet_select"]
+
+[[permission]]
+identifier = "deny-linklet-select"
+description = "Denies the linklet_select command without any pre-configured scope."
+commands.deny = ["linklet_select"]

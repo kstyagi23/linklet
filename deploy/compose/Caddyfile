@@ -1,0 +1,16 @@
+{$LINKLET_PUBLIC_HOST} {
+    encode zstd gzip
+
+    @control_plane path /api/* /openapi.json /docs* /health* /ready*
+    handle @control_plane {
+        reverse_proxy https://console-api:8080 {
+            transport http {
+                tls_server_name {$LINKLET_PUBLIC_HOST}
+                tls_trust_pool file /etc/caddy/worker-ca.pem
+            }
+        }
+    }
+    handle {
+        reverse_proxy console-web:80
+    }
+}

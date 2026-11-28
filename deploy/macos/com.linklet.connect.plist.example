@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.linklet.connect</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/linklet-connect-service</string>
+        <string>run</string>
+        <string>--enable-native</string>
+        <string>--server-url</string><string>https://YOUR-CONSOLE-HOST</string>
+        <string>--signing-public-key-file</string><string>/Library/Application Support/Linklet/console-plan-public-key.b64</string>
+        <string>--signing-key-id</string><string>YOUR-CONSOLE-KEY-ID</string>
+        <string>--state-dir</string><string>/Library/Application Support/Linklet/Connect</string>
+        <string>--ipc-token-file</string><string>/Library/Application Support/Linklet/IPC/YOUR-UID/ipc.token</string>
+        <string>--owner</string><string>YOUR-UID</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>UserName</key><string>root</string>
+    <key>GroupName</key><string>wheel</string>
+    <key>Umask</key><integer>63</integer>
+    <key>ThrottleInterval</key><integer>5</integer>
+    <key>ExitTimeOut</key><integer>30</integer>
+    <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>

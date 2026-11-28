@@ -1,0 +1,34 @@
+name: linklet-node
+
+services:
+  node:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/node.Dockerfile
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    env_file:
+      - path: ./.env.node
+        required: false
+    environment:
+      LINKLET_NODE_STATE_DIR: /var/lib/linklet-node
+      LINKLET_NODE_FORWARDING_MODE: ${LINKLET_NODE_FORWARDING_MODE:-routed}
+      LINKLET_NODE_HEARTBEAT_SECONDS: 10
+    volumes:
+      - node-state:/var/lib/linklet-node
+      - type: bind
+        source: /run/linklet-node-enforcement
+        target: /run/linklet-node-enforcement
+        read_only: false
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:mode=0700
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+volumes:
+  node-state:

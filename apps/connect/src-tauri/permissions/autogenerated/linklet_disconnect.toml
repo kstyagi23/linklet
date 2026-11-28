@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-linklet-disconnect"
+description = "Enables the linklet_disconnect command without any pre-configured scope."
+commands.allow = ["linklet_disconnect"]
+
+[[permission]]
+identifier = "deny-linklet-disconnect"
+description = "Denies the linklet_disconnect command without any pre-configured scope."
+commands.deny = ["linklet_disconnect"]

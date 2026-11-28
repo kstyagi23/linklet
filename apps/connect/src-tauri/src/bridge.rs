@@ -1,0 +1,721 @@
+use crate::protected_file::{self, FileError};
+use chrono::DateTime;
+use reqwest::header::{AUTHORIZATION, HeaderValue};
+use reqwest::{Certificate, Client, Method};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::HashSet;
+use std::time::Duration;
+use uuid::Uuid;
+use zeroize::Zeroize;
+
+const IPC_BASE: &str = "https://127.0.0.1:43129/ipc/v1";
+const MAX_RESPONSE: usize = 512 * 1024;
+
+#[derive(Debug, Serialize)]
+pub struct BridgeError {
+    code: String,
+    message: String,
+    conflicts: Vec<String>,
+}
+
+impl BridgeError {
+    fn new(code: &str) -> Self {
+        let message = match code {
+            "token_unavailable" => "The protected local service credential is unavailable.",
+            "token_permissions" => "The local credential or service pin is not owner-protected.",
+            "pin_unavailable" => "The protected local service certificate is unavailable.",
+            "invalid_input" => "The operation contains an invalid value.",
+            "invalid_response" => "The local service returned an unsupported response.",
+            "service_unavailable" => "The authenticated local service is unavailable.",
+            _ => "The local service could not complete this operation.",
+        };
+        Self {
+            code: code.to_owned(),
+            message: message.to_owned(),
+            conflicts: Vec::new(),
+        }
+    }
+}
+
+impl From<FileError> for BridgeError {
+    fn from(error: FileError) -> Self {
+        Self::new(match error {
+            FileError::Unavailable => "token_unavailable",
+            FileError::Permissions => "token_permissions",
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Status,
+    Login,
+    Logout,
+    Enroll,
+    Catalog,
+    Select,
+    Disconnect,
+    Diagnostics,
+}
+
+impl Operation {
+    fn spec(self) -> (Method, &'static str) {
+        match self {
+            Self::Status => (Method::GET, "/status"),
+            Self::Login => (Method::POST, "/login"),
+            Self::Logout => (Method::POST, "/logout"),
+            Self::Enroll => (Method::POST, "/enroll"),
+            Self::Catalog => (Method::GET, "/catalog"),
+            Self::Select => (Method::POST, "/select"),
+            Self::Disconnect => (Method::POST, "/disconnect"),
+            Self::Diagnostics => (Method::POST, "/diagnostics"),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginRequest {
+    email: String,
+    password: String,
+    totp_code: Option<String>,
+}
+
+impl Drop for LoginRequest {
+    fn drop(&mut self) {
+        self.password.zeroize();
+        if let Some(code) = &mut self.totp_code {
+            code.zeroize();
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollRequest {
+    name: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectRequest {
+    selected_configurations: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ConnectionState {
+    Disconnected,
+    Provisioning,
+    Connecting,
+    Connected,
+    Degraded,
+    Conflict,
+    AuthorizationExpired,
+    WorkerUnavailable,
+    Failed,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct PublicStatus {
+    schema_version: u32,
+    state: ConnectionState,
+    simulation: bool,
+    authenticated: bool,
+    device: Option<PublicDevice>,
+    selected_configurations: Vec<String>,
+    plan_id: Option<String>,
+    revision: Option<u64>,
+    expires_at: Option<String>,
+    reachability: String,
+    error: Option<PublicError>,
+    operation_pending: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PublicDevice {
+    id: String,
+    name: String,
+    platform: Platform,
+    status: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Platform {
+    Windows,
+    Linux,
+    Macos,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PublicError {
+    code: String,
+    #[serde(default, skip_deserializing)]
+    message: String,
+    #[serde(default)]
+    conflicts: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct PublicCatalog {
+    vpns: Vec<PublicVpn>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PublicVpn {
+    id: String,
+    name: String,
+    country_code: String,
+    city: String,
+    configurations: Vec<PublicConfiguration>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PublicConfiguration {
+    id: String,
+    name: String,
+    resources: Vec<PublicResource>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PublicResource {
+    id: String,
+    name: String,
+    destination: String,
+    protocol: Protocol,
+    port_from: Option<u16>,
+    port_to: Option<u16>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Protocol {
+    Tcp,
+    Udp,
+    Icmp,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct PublicDiagnostics {
+    status: PublicStatus,
+    peers: Vec<PublicPeer>,
+    native_verified: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PublicPeer {
+    vpn_id: String,
+    last_handshake_at: Option<String>,
+    rx_bytes: Option<u64>,
+    tx_bytes: Option<u64>,
+}
+
+trait PublicResponse: DeserializeOwned {
+    fn validate(&mut self) -> Result<(), BridgeError>;
+}
+
+impl PublicResponse for PublicStatus {
+    fn validate(&mut self) -> Result<(), BridgeError> {
+        if self.schema_version != 1 || self.selected_configurations.len() > 64 {
+            return Err(BridgeError::new("invalid_response"));
+        }
+        for id in &self.selected_configurations {
+            check_id(id)?;
+        }
+        if let Some(id) = &self.plan_id {
+            check_id(id)?;
+        }
+        if let Some(expires) = &self.expires_at {
+            check_time(expires)?;
+        }
+        if let Some(device) = &mut self.device {
+            check_id(&device.id)?;
+            clean_text(&mut device.name, 80);
+            if !["pending", "approved", "revoked"].contains(&device.status.as_str()) {
+                return Err(BridgeError::new("invalid_response"));
+            }
+        }
+        // A dry-run service cannot cause the webview to claim a native connection.
+        if self.simulation && matches!(self.state, ConnectionState::Connected) {
+            self.state = ConnectionState::Disconnected;
+        }
+        self.reachability = "unchecked".to_owned();
+        if let Some(error) = &mut self.error {
+            sanitize_error(error);
+        }
+        Ok(())
+    }
+}
+
+impl PublicResponse for PublicCatalog {
+    fn validate(&mut self) -> Result<(), BridgeError> {
+        if self.vpns.len() > 256 {
+            return Err(BridgeError::new("invalid_response"));
+        }
+        for vpn in &mut self.vpns {
+            check_id(&vpn.id)?;
+            clean_text(&mut vpn.name, 120);
+            clean_text(&mut vpn.city, 120);
+            if vpn.country_code.len() != 2
+                || !vpn
+                    .country_code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase())
+            {
+                vpn.country_code.clear();
+            }
+            if vpn.configurations.len() > 512 {
+                return Err(BridgeError::new("invalid_response"));
+            }
+            for config in &mut vpn.configurations {
+                check_id(&config.id)?;
+                clean_text(&mut config.name, 120);
+                if config.resources.len() > 1024 {
+                    return Err(BridgeError::new("invalid_response"));
+                }
+                for resource in &mut config.resources {
+                    check_id(&resource.id)?;
+                    clean_text(&mut resource.name, 120);
+                    let destination_valid = match resource.destination.parse::<ipnet::IpNet>() {
+                        Ok(ipnet::IpNet::V4(network)) => {
+                            network.prefix_len() > 0 && network.addr() == network.network()
+                        }
+                        _ => resource.destination.parse::<std::net::Ipv4Addr>().is_ok(),
+                    };
+                    if !destination_valid {
+                        return Err(BridgeError::new("invalid_response"));
+                    }
+                    let ports_valid = match resource.protocol {
+                        Protocol::Icmp => {
+                            resource.port_from.is_none() && resource.port_to.is_none()
+                        }
+                        Protocol::Tcp | Protocol::Udp => {
+                            matches!((resource.port_from, resource.port_to), (Some(from), Some(to)) if from > 0 && to >= from)
+                        }
+                    };
+                    if !ports_valid {
+                        return Err(BridgeError::new("invalid_response"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl PublicResponse for PublicDiagnostics {
+    fn validate(&mut self) -> Result<(), BridgeError> {
+        self.status.validate()?;
+        if self.peers.len() > 256 {
+            return Err(BridgeError::new("invalid_response"));
+        }
+        for peer in &self.peers {
+            check_id(&peer.vpn_id)?;
+            if let Some(time) = &peer.last_handshake_at {
+                check_time(time)?;
+            }
+        }
+        if self.status.simulation {
+            self.native_verified = false;
+        }
+        Ok(())
+    }
+}
+
+fn check_id(id: &str) -> Result<(), BridgeError> {
+    Uuid::parse_str(id)
+        .map(|_| ())
+        .map_err(|_| BridgeError::new("invalid_response"))
+}
+fn check_time(value: &str) -> Result<(), BridgeError> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|_| ())
+        .map_err(|_| BridgeError::new("invalid_response"))
+}
+fn clean_text(value: &mut String, limit: usize) {
+    *value = value
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(limit)
+        .collect();
+}
+
+fn sanitize_error(error: &mut PublicError) {
+    let allowed = [
+        "invalid_credentials",
+        "email_not_verified",
+        "email_unverified",
+        "email_verification_required",
+        "membership_pending",
+        "pending_approval",
+        "device_pending",
+        "device_revoked",
+        "unauthorized",
+        "authorization_expired",
+        "worker_unavailable",
+        "conflict",
+        "selection_conflict",
+        "route_conflict",
+        "operation_pending",
+        "unsupported_platform",
+        "native_unavailable",
+        "backend_unavailable",
+        "mfa_required",
+        "invalid_totp",
+        "invalid_input",
+        "failed",
+    ];
+    if !allowed.contains(&error.code.as_str()) {
+        error.code = "service_error".to_owned();
+    }
+    error.message =
+        "The local service reported an error. Review status before retrying.".to_owned();
+    error.conflicts = error
+        .conflicts
+        .iter()
+        .filter_map(|value| {
+            value
+                .parse::<ipnet::IpNet>()
+                .ok()
+                .map(|network| network.to_string())
+        })
+        .take(20)
+        .collect();
+}
+
+fn pinned_client(certificate: &[u8]) -> Result<Client, BridgeError> {
+    let certificate =
+        Certificate::from_pem(certificate).map_err(|_| BridgeError::new("pin_unavailable"))?;
+    Client::builder()
+        .https_only(true)
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(certificate)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|_| BridgeError::new("service_unavailable"))
+}
+
+async fn request<T: PublicResponse>(
+    operation: Operation,
+    body: Option<&impl Serialize>,
+) -> Result<T, BridgeError> {
+    let path = protected_file::token_path()?;
+    let pin = protected_file::read_pin(&path).map_err(|error| match error {
+        FileError::Permissions => BridgeError::new("token_permissions"),
+        FileError::Unavailable => BridgeError::new("pin_unavailable"),
+    })?;
+    let client = pinned_client(&pin)?;
+    let token = protected_file::read_token(&path)?;
+    let mut authorization = HeaderValue::from_str(&format!("Bearer {}", token.as_str()))
+        .map_err(|_| BridgeError::new("token_unavailable"))?;
+    authorization.set_sensitive(true);
+    let (method, route) = operation.spec();
+    let mut request = client
+        .request(method, format!("{IPC_BASE}{route}"))
+        .header(AUTHORIZATION, authorization);
+    if let Some(body) = body {
+        request = request.json(body);
+    }
+    let mut response = request
+        .send()
+        .await
+        .map_err(|_| BridgeError::new("service_unavailable"))?;
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RESPONSE as u64)
+    {
+        return Err(BridgeError::new("invalid_response"));
+    }
+    let success = response.status().is_success();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| BridgeError::new("service_unavailable"))?
+    {
+        if bytes.len() + chunk.len() > MAX_RESPONSE {
+            return Err(BridgeError::new("invalid_response"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if !success {
+        #[derive(Deserialize)]
+        struct ErrorEnvelope {
+            error: PublicError,
+        }
+        if let Ok(mut envelope) = serde_json::from_slice::<ErrorEnvelope>(&bytes) {
+            sanitize_error(&mut envelope.error);
+            return Err(BridgeError {
+                code: envelope.error.code,
+                message: envelope.error.message,
+                conflicts: envelope.error.conflicts,
+            });
+        }
+        return Err(BridgeError::new("service_unavailable"));
+    }
+    let mut public: T =
+        serde_json::from_slice(&bytes).map_err(|_| BridgeError::new("invalid_response"))?;
+    public.validate()?;
+    Ok(public)
+}
+
+#[tauri::command]
+pub async fn linklet_status() -> Result<PublicStatus, BridgeError> {
+    request(Operation::Status, None::<&()>).await
+}
+
+#[tauri::command]
+pub async fn linklet_login(request: LoginRequest) -> Result<PublicStatus, BridgeError> {
+    if request.email.len() > 254
+        || !request.email.contains('@')
+        || request.password.is_empty()
+        || request.password.chars().count() > 128
+        || request.totp_code.as_ref().is_some_and(|value| {
+            value.len() != 6 || !value.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        return Err(BridgeError::new("invalid_input"));
+    }
+    self::request(Operation::Login, Some(&request)).await
+}
+
+#[tauri::command]
+pub async fn linklet_logout() -> Result<PublicStatus, BridgeError> {
+    request(Operation::Logout, Some(&serde_json::json!({}))).await
+}
+
+#[tauri::command]
+pub async fn linklet_enroll(request: EnrollRequest) -> Result<PublicStatus, BridgeError> {
+    if request.name.trim().is_empty()
+        || request.name.chars().count() > 80
+        || request.name.chars().any(char::is_control)
+    {
+        return Err(BridgeError::new("invalid_input"));
+    }
+    self::request(Operation::Enroll, Some(&request)).await
+}
+
+#[tauri::command]
+pub async fn linklet_catalog() -> Result<PublicCatalog, BridgeError> {
+    request(Operation::Catalog, None::<&()>).await
+}
+
+#[tauri::command]
+pub async fn linklet_select(request: SelectRequest) -> Result<PublicStatus, BridgeError> {
+    let unique: HashSet<_> = request.selected_configurations.iter().collect();
+    if request.selected_configurations.len() > 64
+        || unique.len() != request.selected_configurations.len()
+        || request
+            .selected_configurations
+            .iter()
+            .any(|id| Uuid::parse_str(id).is_err())
+    {
+        return Err(BridgeError::new("invalid_input"));
+    }
+    self::request(Operation::Select, Some(&request)).await
+}
+
+#[tauri::command]
+pub async fn linklet_disconnect() -> Result<PublicStatus, BridgeError> {
+    request(Operation::Disconnect, Some(&serde_json::json!({}))).await
+}
+
+#[tauri::command]
+pub async fn linklet_diagnostics() -> Result<PublicDiagnostics, BridgeError> {
+    request(Operation::Diagnostics, Some(&serde_json::json!({}))).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn responses_never_serialize_secrets_or_raw_plans() {
+        let mut status: PublicStatus = serde_json::from_value(json!({
+            "schema_version": 1, "state": "disconnected", "simulation": false, "authenticated": true,
+            "device": null, "selected_configurations": [], "plan_id": null, "revision": null,
+            "expires_at": null, "reachability": "unchecked", "error": null, "operation_pending": false,
+            "access_token": "should-never-cross", "ipc_token": "should-never-cross", "private_key": "should-never-cross", "signed_plan": {"secret": "should-never-cross"}
+        })).unwrap();
+        status.validate().unwrap();
+        let serialized = serde_json::to_string(&status).unwrap();
+        for forbidden in [
+            "should-never-cross",
+            "private_key",
+            "access_token",
+            "ipc_token",
+            "signed_plan",
+        ] {
+            assert!(!serialized.contains(forbidden));
+        }
+    }
+
+    #[test]
+    fn unknown_input_fields_and_raw_plan_submission_are_rejected() {
+        assert!(
+            serde_json::from_value::<SelectRequest>(
+                json!({"selected_configurations": [], "signed_plan": {}})
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_value::<LoginRequest>(json!({"email": "a@example.com", "password": "example", "url": "http://example.com"})).is_err());
+        assert!(
+            serde_json::from_value::<EnrollRequest>(
+                json!({"name": "Desktop", "private_key": "secret"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn errors_only_forward_normalized_conflict_routes() {
+        let mut error = PublicError {
+            code: "route_conflict".into(),
+            message: "secret-password".into(),
+            conflicts: vec!["10.50.0.0/16".into(), "secret-password".into()],
+        };
+        sanitize_error(&mut error);
+        assert_eq!(error.conflicts, ["10.50.0.0/16"]);
+        assert!(
+            !serde_json::to_string(&error)
+                .unwrap()
+                .contains("secret-password")
+        );
+    }
+
+    #[test]
+    fn allowlist_has_only_fixed_get_and_post_operations() {
+        for operation in [
+            Operation::Status,
+            Operation::Login,
+            Operation::Logout,
+            Operation::Enroll,
+            Operation::Catalog,
+            Operation::Select,
+            Operation::Disconnect,
+            Operation::Diagnostics,
+        ] {
+            let (method, path) = operation.spec();
+            assert!(method == Method::GET || method == Method::POST);
+            assert!(path.starts_with('/') && !path.contains("..") && !path.contains(':'));
+        }
+        assert_eq!(IPC_BASE, "https://127.0.0.1:43129/ipc/v1");
+    }
+
+    #[test]
+    fn simulated_connected_state_is_never_forwarded_as_connected() {
+        let mut status: PublicStatus = serde_json::from_value(json!({
+            "schema_version": 1, "state": "connected", "simulation": true, "authenticated": true,
+            "device": null, "selected_configurations": [], "plan_id": null, "revision": null,
+            "expires_at": null, "reachability": "invented", "error": null, "operation_pending": false
+        })).unwrap();
+        status.validate().unwrap();
+        assert!(matches!(status.state, ConnectionState::Disconnected));
+        assert_eq!(status.reachability, "unchecked");
+    }
+
+    async fn tls_server(host: &str) -> (String, String, tokio::task::JoinHandle<bool>) {
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let generated = rcgen::generate_simple_self_signed(vec![host.to_owned()]).unwrap();
+        let pem = generated.cert.pem();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![generated.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(generated.key_pair.serialize_der()).into(),
+        )
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let Ok(Ok(mut stream)) =
+                tokio::time::timeout(Duration::from_secs(3), acceptor.accept(socket)).await
+            else {
+                return false;
+            };
+            let mut bytes = [0u8; 4096];
+            let read = stream.read(&mut bytes).await.unwrap_or(0);
+            if read == 0 {
+                return false;
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+            true
+        });
+        (format!("https://{address}/ipc/v1/login"), pem, task)
+    }
+
+    #[tokio::test]
+    async fn wrong_service_pin_prevents_bearer_and_login_disclosure() {
+        let (url, _imposter_pin, server) = tls_server("127.0.0.1").await;
+        let expected = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+        let result = pinned_client(expected.cert.pem().as_bytes())
+            .unwrap()
+            .post(url)
+            .header(AUTHORIZATION, "Bearer test-credential-not-a-real-token")
+            .json(&json!({"email": "test@example.test", "password": "test-only-password"}))
+            .send()
+            .await;
+        assert!(result.is_err());
+        assert!(
+            !server.await.unwrap(),
+            "An untrusted server must not receive any HTTP request"
+        );
+    }
+
+    #[tokio::test]
+    async fn matching_pin_and_loopback_san_authenticate_the_service() {
+        let (url, pin, server) = tls_server("127.0.0.1").await;
+        let response = pinned_client(pin.as_bytes())
+            .unwrap()
+            .post(url)
+            .header(AUTHORIZATION, "Bearer test-credential-not-a-real-token")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        assert!(server.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn matching_pin_with_wrong_san_is_rejected_without_http() {
+        let (url, pin, server) = tls_server("wrong-service.example.test").await;
+        let response = pinned_client(pin.as_bytes())
+            .unwrap()
+            .post(url)
+            .header(AUTHORIZATION, "Bearer test-credential-not-a-real-token")
+            .json(&json!({}))
+            .send()
+            .await;
+        assert!(response.is_err());
+        assert!(!server.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn plaintext_is_never_a_fallback() {
+        let certificate = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+        let client = pinned_client(certificate.cert.pem().as_bytes()).unwrap();
+        assert!(
+            client
+                .get("http://127.0.0.1:9/ipc/v1/status")
+                .send()
+                .await
+                .is_err()
+        );
+    }
+}

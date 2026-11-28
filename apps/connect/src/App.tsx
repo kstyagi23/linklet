@@ -1,0 +1,179 @@
+import { startTransition, useDeferredValue, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { Badge, Brand, Button, countryName, EmptyState, formatTime, Icon, Notice, safeMessage } from '@linklet/ui';
+import { BridgeError, createDesktopBridge, publicErrorMessage } from './bridge';
+import { createPreviewBridge } from './preview';
+import { LoginForm, EnrollForm } from './AccountForms';
+import { Diagnostics } from './Diagnostics';
+import { sameSelection, selectionConflicts } from './selection';
+import type { Catalog, ConnectBridge, Diagnostics as DiagnosticsData, Status } from './types';
+
+const states: Record<Status['state'], { label: string; description: string; tone: 'neutral' | 'good' | 'warning' | 'danger' }> = {
+  disconnected: { label: 'Disconnected', description: 'Choose your resources, then apply the complete selection.', tone: 'neutral' },
+  provisioning: { label: 'Provisioning', description: 'Waiting for all required workers to acknowledge the candidate. Your previous safe selection is retained.', tone: 'warning' },
+  connecting: { label: 'Connecting', description: 'The service is applying an authorized plan. Connectivity is not confirmed yet.', tone: 'warning' },
+  connected: { label: 'Connected', description: 'The local service reports an active tunnel. Resource reachability remains a separate check.', tone: 'good' },
+  degraded: { label: 'Degraded', description: 'The service reports an unhealthy connection. Review diagnostics before relying on access.', tone: 'warning' },
+  conflict: { label: 'Selection conflict', description: 'The candidate could not be applied atomically. Resolve the conflict; no winning route is chosen silently.', tone: 'danger' },
+  authorization_expired: { label: 'Authorization expired', description: 'Access leases are bounded. Sign in again and reauthorize your selection.', tone: 'danger' },
+  worker_unavailable: { label: 'Worker unavailable', description: 'A required worker could not acknowledge this plan. The candidate has not been activated.', tone: 'warning' },
+  failed: { label: 'Connection failed', description: 'The local service could not apply the connection. Review the error and diagnostics.', tone: 'danger' },
+};
+
+export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {}) {
+  const [bridge] = useState(() => providedBridge ?? (import.meta.env.DEV && import.meta.env.VITE_CONNECT_PREVIEW === 'true' ? createPreviewBridge() : createDesktopBridge()));
+  const [status, setStatus] = useState<Status | null>(null);
+  const statusRef = useRef<Status | null>(null);
+  const [catalog, setCatalog] = useState<Catalog>({ vpns: [] });
+  const [draft, setDraft] = useState<string[]>([]);
+  const [loading, setLoading] = useState(bridge.available);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState('');
+  const [serviceError, setServiceError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [localError, setLocalError] = useState('');
+  const [serverConflicts, setServerConflicts] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const generation = useRef(0);
+  const [notice, setNotice] = useState('');
+  const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsData | null>(null);
+
+  function acceptStatus(next: Status, syncDraft = false) {
+    const previous = statusRef.current;
+    statusRef.current = next;
+    setStatus(next);
+    setDraft(current => syncDraft || !previous || sameSelection(current, previous.selected_configurations) ? [...next.selected_configurations] : current);
+  }
+
+  const poll = useEffectEvent(async () => {
+    if (busyRef.current) return;
+    const version = generation.current;
+    try {
+      const next = await bridge.status();
+      if (version !== generation.current) return;
+      acceptStatus(next); setServiceError('');
+    } catch (error) { if (version === generation.current) setServiceError(safeMessage(error)); }
+    finally { if (version === generation.current) setLoading(false); }
+  });
+
+  useEffect(() => {
+    if (!bridge.available) return;
+    let cancelled = false; let timer: ReturnType<typeof setTimeout>;
+    async function tick() { if (cancelled) return; await poll(); if (!cancelled) timer = setTimeout(tick, 4000); }
+    void tick();
+    return () => { cancelled = true; clearTimeout(timer); generation.current += 1; };
+  }, [bridge]);
+
+  const authenticated = status?.authenticated ?? false;
+  const deviceId = status?.device?.id;
+  const deviceStatus = status?.device?.status;
+  useEffect(() => {
+    if (!bridge.available || !authenticated || deviceStatus !== 'approved') { setCatalog({ vpns: [] }); setCatalogError(''); return; }
+    let active = true;
+    setCatalogLoading(true); setCatalogError('');
+    void bridge.catalog().then(next => { if (active) startTransition(() => setCatalog(next)); }).catch(error => { if (active) setCatalogError(safeMessage(error)); }).finally(() => { if (active) setCatalogLoading(false); });
+    return () => { active = false; };
+  }, [bridge, authenticated, deviceId, deviceStatus]);
+
+  async function refresh() {
+    if (!bridge.available || busyRef.current) return;
+    const version = generation.current; setLoading(true);
+    try {
+      const next = await bridge.status(); if (version !== generation.current) return;
+      acceptStatus(next); setServiceError('');
+      if (next.authenticated && next.device?.status === 'approved') { setCatalog(await bridge.catalog()); setCatalogError(''); }
+    } catch (error) { if (version === generation.current) setServiceError(safeMessage(error)); }
+    finally { if (version === generation.current) setLoading(false); }
+  }
+
+  async function run(operation: () => Promise<Status>, message: string, syncDraft = false) {
+    if (busyRef.current) throw new BridgeError('operation_pending');
+    busyRef.current = true; generation.current += 1;
+    setBusy(true); setActionError(''); setLocalError(''); setServerConflicts([]); setNotice('');
+    try {
+      const next = await operation(); acceptStatus(next, syncDraft); setServiceError(''); setNotice(message);
+    } catch (error) {
+      setActionError(safeMessage(error));
+      if (error instanceof BridgeError) setServerConflicts(error.conflicts);
+      throw error;
+    } finally { busyRef.current = false; setBusy(false); }
+  }
+
+  async function apply(reconnect = false) {
+    const candidate = reconnect ? status?.selected_configurations ?? [] : draft;
+    try { await run(() => bridge.select([...candidate]), bridge.preview ? 'Preview candidate saved. No tunnel has been activated.' : 'Complete candidate submitted. The active selection changes only after authorization, worker acknowledgement, and local application.'); }
+    catch { /* The operation error is shown beside the candidate. */ }
+  }
+
+  async function disconnect() {
+    try { await run(() => bridge.disconnect(), bridge.preview ? 'Preview selection cleared. No networking was changed.' : 'Disconnect requested. Local cleanup is independent of control-plane availability; remote peer removal may remain pending.', true); }
+    catch (error) { setLocalError(safeMessage(error)); }
+  }
+
+  async function logout() {
+    setDiagnostics(null);
+    try { await run(() => bridge.logout(), 'Signed out through the background service. Review status for pending remote cleanup.', true); setCatalog({ vpns: [] }); }
+    catch { /* The background service owns credential deletion and local cleanup. */ }
+  }
+
+  async function getDiagnostics() {
+    if (busyRef.current) return;
+    setBusy(true); busyRef.current = true; setLocalError('');
+    try { setDiagnostics(await bridge.diagnostics()); }
+    catch (error) { setLocalError(safeMessage(error)); }
+    finally { setBusy(false); busyRef.current = false; }
+  }
+
+  const active = status?.selected_configurations ?? [];
+  const dirty = !sameSelection(draft, active);
+  const localConflicts = selectionConflicts(catalog, draft);
+  const locked = busy || !!status?.operation_pending || !bridge.available || !!serviceError;
+  const canOperate = authenticated && deviceStatus === 'approved' && !locked;
+  const simulation = bridge.preview || !!status?.simulation;
+  const state = status ? states[status.state] ?? states.failed : null;
+  const stateLabel = !bridge.available ? 'Desktop bridge unavailable' : serviceError ? 'Service unavailable' : loading && !status ? 'Checking local service' : simulation ? 'Simulation: no tunnel' : state?.label ?? 'Status unavailable';
+  const selectedVpnCount = catalog.vpns.filter(vpn => vpn.configurations.some(configuration => draft.includes(configuration.id))).length;
+  const visibleVpns = catalog.vpns.filter(vpn => [vpn.name, vpn.city, countryName(vpn.country_code), ...vpn.configurations.map(configuration => configuration.name)].some(value => value.toLowerCase().includes(deferredQuery.trim().toLowerCase())));
+
+  return <div className="connect-page"><div className="connect-window">
+    <header className="connect-header"><Brand product="Connect" /><div className="connect-header-actions"><Badge tone={simulation ? 'warning' : 'neutral'}>{bridge.preview ? 'Development preview' : 'Desktop'}</Badge><Button variant="ghost" onClick={refresh} busy={loading} disabled={!bridge.available || busy}><Icon name="refresh" />Refresh</Button>{authenticated && <Button variant="ghost" onClick={logout} busy={busy}><Icon name="logout" />Sign out</Button>}</div></header>
+    {simulation && <div className="preview-banner" role="status"><Icon name="warning" />{bridge.preview ? 'Explicit development preview. Fixtures only; no daemon, credentials, tunnel, or native networking.' : 'The service is using a simulation adapter. No real tunnel has been activated.'}</div>}
+    <main className="connect-layout"><section className="connection-panel" aria-label="Connection and account">
+      <div className={`connection-orbit ${!simulation && status?.state === 'connected' && !serviceError ? 'orbit-active' : ''}`} aria-hidden="true"><div className="orbit-ring"><div className="orbit-core"><Icon name={!bridge.available || serviceError ? 'lock' : 'network'} width="35" height="35" /></div></div><span className="orbit-detail orbit-detail-one" /><span className="orbit-detail orbit-detail-two" /></div>
+      <div className="connection-heading"><span className="eyebrow">Your Connection</span><h1>{stateLabel}</h1><p>{!bridge.available ? 'This browser cannot access the privileged background service. Use the installed desktop application.' : serviceError ? serviceError : simulation ? 'You can inspect selection behavior here. No connected state or latency is fabricated.' : state?.description ?? 'The desktop bridge is checking the independent background service.'}</p></div>
+      {!bridge.available ? <Notice title="Native Bridge Required">Windows, Linux, and macOS desktop only. The GUI never elevates or starts privileged networking, and this browser never fetches the IPC credential.</Notice> : serviceError && !status ? <Notice tone="error">Install and start the Linklet background service separately. This application cannot start it or repair privileged networking.</Notice> : loading && !status ? <div className="connect-loading" role="status"><span className="spinner" />Reading local service status</div> : status && !authenticated ? <LoginForm busy={busy} onLogin={input => run(() => bridge.login(input), 'Signed in. Device approval and catalog authorization are checked separately.')} /> : status && !status.device ? <EnrollForm busy={busy} onEnroll={name => run(() => bridge.enroll(name), 'Device registered. Wait for explicit administrator approval.')} /> : status?.device ? <>
+        <div className="desktop-card"><span className="desktop-icon"><Icon name="devices" width="23" height="23" /></span><div><strong>{status.device.name}</strong><small>{status.device.platform} desktop <span className="mono">/ {status.device.id.slice(0, 8)}</span></small></div><Badge tone={deviceStatus === 'approved' ? 'good' : deviceStatus === 'revoked' ? 'danger' : 'warning'}>{deviceStatus}</Badge></div>
+        {deviceStatus !== 'approved' ? <div className="form-stack"><Notice tone={deviceStatus === 'revoked' ? 'error' : 'warning'} title={deviceStatus === 'revoked' ? 'Device Access Revoked' : 'Device Approval Pending'}>{deviceStatus === 'revoked' ? 'This device cannot activate new access. Contact your administrator.' : 'Your organization administrator must approve this device. Email verification and account login do not approve it.'}</Notice><Button variant="secondary" onClick={refresh} busy={loading} disabled={busy}><Icon name="refresh" />Check approval</Button></div> : <>
+          <div className="connection-facts"><div><span>{serviceError ? 'Last reported configurations' : 'Applied configurations'}</span><strong className="mono">{active.length}</strong></div><div><span>Plan revision</span><strong className="mono">{status.revision ?? 'Not applied'}</strong></div><div><span>Lease expiry</span><strong>{status.expires_at ? formatTime(status.expires_at) : 'No active lease'}</strong></div><div><span>Resource reachability</span><strong className="fact-unchecked">{status.reachability === 'unchecked' ? 'Unchecked' : 'See diagnostics'}</strong></div></div>
+          {active.length > 0 && <div className="connect-control-actions"><Button variant="secondary" onClick={() => apply(true)} disabled={!canOperate} busy={busy}><Icon name="refresh" />Reconnect</Button></div>}
+        </>}
+      </> : null}
+      {localError && <div className="local-operation-error"><Notice tone="error" title="Local Operation Not Confirmed">{localError}</Notice></div>}
+      {bridge.available && status && <div className="local-service-actions">
+        {(active.length > 0 || status.state !== 'disconnected' || status.operation_pending) && <Button variant="danger" onClick={disconnect} disabled={busy || !!serviceError} busy={busy}><Icon name="power" />Disconnect</Button>}
+        <Button variant="ghost" className="diagnostic-button" onClick={getDiagnostics} disabled={busy || !!serviceError}><Icon name="audit" />View diagnostics</Button>
+      </div>}
+      <div className="connection-trust"><Icon name="shield" /><p>Credentials and private keys stay in the background service. Connect sends approved configuration selections, never raw networking plans.</p></div>
+    </section>
+    <section className="catalog-panel" aria-label="Authorized network catalog"><div className="catalog-heading"><div><span className="eyebrow">Deliberate Access</span><h2>Your Networks</h2><p>Select the resources you need. Changes apply as one complete candidate.</p></div><span className="catalog-mark mono">LL / 02</span></div>
+      {authenticated && deviceStatus === 'approved' && ((actionError && !localError) || status?.error) && <div className="catalog-feedback"><Notice tone="error" title="Operation Not Confirmed">{!localError && actionError ? actionError : status?.error ? publicErrorMessage(status.error) : ''}</Notice>{serverConflicts.length > 0 && <div className="conflict-routes">{serverConflicts.map((route, index) => <code key={`${index}-${route}`}>{route}</code>)}</div>}</div>}
+      {notice && <div className="catalog-feedback"><Notice tone="success">{notice}</Notice></div>}
+      {catalogError && <div className="catalog-feedback"><Notice tone="error">{catalogError}</Notice></div>}
+      {!bridge.available ? <EmptyState title="Open the desktop application" icon="lock">The authorized catalog is available only through the Tauri bridge. Browser development mode does not fetch a token or pretend to connect.</EmptyState> : !authenticated ? <EmptyState title="Sign in to see your networks" icon="shield">Only explicitly authorized configurations appear here. No public or default network is assumed.</EmptyState> : deviceStatus !== 'approved' ? <EmptyState title="Device approval comes first" icon="devices">Register this desktop and wait for approval. Its authorized catalog will be loaded after approval.</EmptyState> : catalogLoading ? <div className="catalog-loading" role="status"><span className="spinner" />Loading authorized catalog</div> : <>
+        <div className="catalog-search"><Icon name="search" /><label className="sr-only" htmlFor="catalog-search">Search networks and configurations</label><input id="catalog-search" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Find a network or configuration" /></div>
+        {!visibleVpns.length ? <EmptyState title={catalog.vpns.length ? 'No matching networks' : 'No authorized configurations'} icon="network">{catalog.vpns.length ? 'Adjust your search to see the available catalog.' : 'Your administrator must grant a configuration to your user, group, or device. This is not a connection error.'}</EmptyState> : <div className="vpn-list">{visibleVpns.map(vpn => <article className="vpn-card" key={vpn.id}><div className="vpn-heading"><span className="country-tile" aria-label={countryName(vpn.country_code)}>{/^[A-Z]{2}$/.test(vpn.country_code) ? vpn.country_code : '--'}</span><div><h3>{vpn.name}</h3><p>{[vpn.city, countryName(vpn.country_code)].filter(Boolean).join(', ')}</p></div><Icon name="network" /></div><div className="configuration-list">{vpn.configurations.map(configuration => {
+          const checked = draft.includes(configuration.id); const applied = active.includes(configuration.id);
+          return <div className={`configuration-row ${checked ? 'configuration-selected' : ''}`} key={configuration.id}><label className="configuration-toggle"><input type="checkbox" checked={checked} disabled={!canOperate} onChange={event => { setDraft(current => event.target.checked ? [...current, configuration.id] : current.filter(id => id !== configuration.id)); setActionError(''); setServerConflicts([]); setNotice(''); }} /><span className="toggle-track" aria-hidden="true" /><span className="configuration-name"><strong>{configuration.name}</strong><small>{configuration.resources.length} {configuration.resources.length === 1 ? 'resource' : 'resources'}</small></span>{applied && <Badge>{simulation ? 'Preview saved' : 'Applied'}</Badge>}</label><details className="resource-details"><summary>Resource scope</summary><ul>{configuration.resources.map(resource => <li key={resource.id}><span>{resource.name}</span><code>{resource.destination}</code><small>{resource.protocol.toUpperCase()}{resource.protocol === 'icmp' ? '' : resource.port_from == null ? ' / all ports' : ` / ${resource.port_from}${resource.port_to !== resource.port_from ? `-${resource.port_to}` : ''}`}</small></li>)}</ul></details></div>;
+        })}</div></article>)}</div>}
+      </>}
+      {authenticated && deviceStatus === 'approved' && <div className={`candidate-panel ${dirty ? 'candidate-dirty' : ''}`}><div className="candidate-title"><div><span className="eyebrow">Complete Candidate</span><strong>{draft.length} configurations <span>across {selectedVpnCount} {selectedVpnCount === 1 ? 'VPN' : 'VPNs'}</span></strong></div><Badge tone={dirty ? 'warning' : 'neutral'}>{dirty ? 'Unapplied changes' : 'Matches applied selection'}</Badge></div>
+        {draft.length > 64 && <Notice tone="error">A candidate may contain at most 64 configurations. Remove configurations before applying.</Notice>}
+        {localConflicts.length > 0 && <Notice tone="error" title="Overlapping Network Destinations">{localConflicts.map((conflict, index) => <p className="selection-conflict" key={index}><strong>{conflict.left_vpn}</strong> <code>{conflict.left}</code> overlaps <strong>{conflict.right_vpn}</strong> <code>{conflict.right}</code>.</p>)}Resolve the candidate. The service independently checks current local subnets and authorization before any application.</Notice>}
+        <div className="candidate-actions"><p>{status?.operation_pending ? 'An operation is pending. Wait for the service to finish.' : dirty && draft.length === 0 ? 'An empty candidate disconnects all configurations.' : 'No partial activation. Current access is retained while a replacement is validated.'}</p><Button variant="secondary" disabled={!dirty || locked} onClick={() => { setDraft([...active]); setActionError(''); setServerConflicts([]); }}>Reset</Button><Button onClick={() => apply()} disabled={!canOperate || localConflicts.length > 0 || draft.length > 64 || (!dirty && active.length === 0)} busy={busy}>{bridge.preview ? 'Preview candidate' : active.length === 0 ? 'Connect selection' : 'Apply candidate'}<Icon name="arrow" /></Button></div>
+      </div>}
+    </section></main>
+    <footer className="connect-footer"><span><span className={`service-dot ${serviceError || !bridge.available ? 'service-dot-offline' : ''}`} />{!bridge.available ? 'Native bridge unavailable in browser' : serviceError ? 'Local service unavailable' : simulation ? 'Simulation, no native networking' : status ? 'Local service responded' : 'Waiting for local service'}</span><span>Desktop MVP <span className="mono">/ 0.1</span></span></footer>
+  </div>{diagnostics && <Diagnostics data={diagnostics} catalog={catalog} onClose={() => setDiagnostics(null)} />}</div>;
+}

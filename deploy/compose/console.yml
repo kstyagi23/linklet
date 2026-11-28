@@ -1,0 +1,76 @@
+name: linklet-console
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: linklet
+      POSTGRES_DB: linklet
+      POSTGRES_PASSWORD: ${LINKLET_POSTGRES_PASSWORD:?Set a unique database password}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U linklet -d linklet"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  console-api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/control-plane.Dockerfile
+    command: ["serve", "--tls-cert", "/var/lib/linklet-console/listener.pem", "--tls-key", "/var/lib/linklet-console/listener-key.pem"]
+    env_file:
+      - path: ./.env.console
+        required: false
+    environment:
+      LINKLET_ENV: production
+      LINKLET_DATABASE_URL: postgresql+psycopg://linklet:${LINKLET_POSTGRES_PASSWORD:?Set a database password}@postgres:5432/linklet
+      LINKLET_STATE_DIR: /var/lib/linklet-console
+      LINKLET_WORKER_URL: https://${LINKLET_PUBLIC_HOST:?Set a public HTTPS hostname}:8443
+    volumes:
+      - console-state:/var/lib/linklet-console
+    ports:
+      - "8443:8443"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  console-web:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/console.Dockerfile
+      args:
+        VITE_CONTROL_PLANE_URL: /
+    restart: unless-stopped
+
+  https:
+    image: caddy:2-alpine
+    environment:
+      LINKLET_PUBLIC_HOST: ${LINKLET_PUBLIC_HOST:?Set a public HTTPS hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ${LINKLET_WORKER_CA_PATH:?Set the path to the exported public worker CA certificate}
+        target: /etc/caddy/worker-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - console-api
+      - console-web
+    restart: unless-stopped
+
+volumes:
+  database:
+  console-state:
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-linklet-diagnostics"
+description = "Enables the linklet_diagnostics command without any pre-configured scope."
+commands.allow = ["linklet_diagnostics"]
+
+[[permission]]
+identifier = "deny-linklet-diagnostics"
+description = "Denies the linklet_diagnostics command without any pre-configured scope."
+commands.deny = ["linklet_diagnostics"]

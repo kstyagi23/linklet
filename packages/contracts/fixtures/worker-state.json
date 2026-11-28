@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "organization_id": "00000000-0000-4000-8000-000000000001",
+  "worker_id": "00000000-0000-4000-8000-000000000002",
+  "revision": 7,
+  "issued_at": "2030-01-01T12:00:00Z",
+  "expires_at": "2030-01-01T12:01:00Z",
+  "gateways": [
+    {
+      "vpn_id": "00000000-0000-4000-8000-000000000003",
+      "interface_name": "llwg0",
+      "listen_port": 51820,
+      "server_address": "10.254.0.1/32",
+      "peers": [
+        {
+          "device_id": "00000000-0000-4000-8000-000000000004",
+          "public_key": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+          "allowed_ips": [
+            "100.96.0.2/32"
+          ],
+          "expires_at": "2030-01-01T12:01:00Z",
+          "resources": [
+            {
+              "destination": "10.50.0.0/16",
+              "protocol": "tcp",
+              "port_from": 443,
+              "port_to": 443,
+              "action": "allow"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

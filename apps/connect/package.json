@@ -1,0 +1,9 @@
+{
+  "name": "@linklet/connect",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite --host 127.0.0.1", "build": "tsc -p tsconfig.json && vite build", "preview": "vite preview --host 127.0.0.1", "tauri": "tauri", "icons": "node scripts/generate-icons.mjs", "test": "vitest run --config ../../vitest.config.ts apps/connect/src" },
+  "dependencies": { "@linklet/ui": "0.1.0", "@tauri-apps/api": "^2.9.0", "react": "^19.2.4", "react-dom": "^19.2.4" },
+  "devDependencies": { "@tauri-apps/cli": "^2.9.0" }
+}

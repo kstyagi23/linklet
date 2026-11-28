@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-linklet-enroll"
+description = "Enables the linklet_enroll command without any pre-configured scope."
+commands.allow = ["linklet_enroll"]
+
+[[permission]]
+identifier = "deny-linklet-enroll"
+description = "Denies the linklet_enroll command without any pre-configured scope."
+commands.deny = ["linklet_enroll"]
