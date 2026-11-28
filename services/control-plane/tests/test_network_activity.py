@@ -993,7 +993,11 @@ async def test_actual_plan_ack_pending_supersession_and_disconnect_traffic_lifec
         assert stored_sample(env, activity) is not None
         pending = select_plan(env, device, [changed], revision=1)
         assert stored_sample(env, activity) is not None
-        env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity), state="degraded"))
+        env.request(
+            "POST",
+            "/heartbeats",
+            body=heartbeat_for(activity, traffic_for(activity), state="degraded"),
+        )
         graph = env.request("GET", "/admin/network-activity")
         assert {plan["id"] for plan in graph["plans"]} == {requested["id"], pending["id"]}
         assert graph["devices"][0]["traffic"]["plan_id"] == requested["id"]

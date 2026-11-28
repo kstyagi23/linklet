@@ -158,9 +158,12 @@ def test_alembic_migration_matches_orm_and_tenant_actor_constraints(tmp_path):
             connection.execute(text("select version_num from alembic_version")).scalar()
             == ScriptDirectory.from_config(config).get_current_head()
         )
-        assert set(inspect(connection).get_table_names()) == set(Base.metadata.tables) | {"alembic_version"}
+        assert set(inspect(connection).get_table_names()) == set(Base.metadata.tables) | {
+            "alembic_version"
+        }
         traffic = next(
-            column for column in inspect(connection).get_columns("devices")
+            column
+            for column in inspect(connection).get_columns("devices")
             if column["name"] == "traffic_sample"
         )
         assert traffic["nullable"]
