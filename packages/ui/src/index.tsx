@@ -12,6 +12,67 @@ export function Brand({ product, compact = false }: { product?: string; compact?
   </div>;
 }
 
+export function MeshIllustration({ className = '' }: { className?: string }) {
+  const id = useId();
+  return <svg className={`mesh-illustration ${className}`} viewBox="0 0 600 430" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id={`${id}-glass`} x1="332" y1="100" x2="440" y2="300" gradientUnits="userSpaceOnUse"><stop stopColor="#cfdee5" stopOpacity=".85" /><stop offset="1" stopColor="#91afbd" stopOpacity=".7" /></linearGradient>
+      <linearGradient id={`${id}-stone`} x1="249" y1="112" x2="336" y2="320" gradientUnits="userSpaceOnUse"><stop stopColor="#e4e1da" /><stop offset="1" stopColor="#b9b9b2" /></linearGradient>
+      <radialGradient id={`${id}-shadow`}><stop stopColor="#657781" stopOpacity=".16" /><stop offset="1" stopColor="#657781" stopOpacity="0" /></radialGradient>
+    </defs>
+    <ellipse cx="315" cy="349" rx="215" ry="62" fill={`url(#${id}-shadow)`} />
+    <g className="mesh-fine" opacity=".23">
+      <path d="m48 282 260 132 251-127M69 252l260 132 229-116M91 223l261 132 204-106M114 199l258 131 180-90M138 177l255 129 151-75M161 157l253 127 119-58" />
+      <path d="M46 286 298 161M75 304l250-125M110 321l249-124M143 339l251-125M178 357l249-123M213 375l248-123M248 393l251-124M283 410l250-125" />
+    </g>
+    <g className="mesh-guide">
+      <path d="M126 141v167l182 93M473 104v229L308 415M194 73l283 143M194 73v246M82 269l252-127 186 93M340 41v333" />
+      <path d="m126 182 120 61M432 186l76 39M189 330l84-42M398 319l61 32" />
+    </g>
+    <g stroke="#7d898e" strokeWidth=".9" strokeLinejoin="round">
+      <path d="m189 307 124 63 162-81-124-62Z" fill="#efede7" />
+      <path d="M189 307v10l124 63v-10Z" fill="#c6c8c2" />
+      <path d="m313 370 162-81v10l-162 81Z" fill="#d6dfe0" />
+      <path d="m207 310 106 54 145-72-107-54Z" fill="#e5e7e2" />
+      <path d="M225 260v48m44-25v48m46-64v85m54-111v84m55-111v83" />
+      <path d="m216 254 100 51 119-60-100-51Z" fill="#e9e8e1" />
+      <path d="M216 254v8l100 51v-8Zm100 51 119-60v8l-119 60Z" fill="#b2bcc0" />
+      <path d="m249 98 87 44v167l-87-44Z" fill={`url(#${id}-stone)`} />
+      <path d="m336 142 96-48v167l-96 48Z" fill={`url(#${id}-glass)`} />
+      <path d="m249 98 96-48 87 44-96 48Z" fill="#f0eee7" />
+      <path d="m249 98 87 44v7l-87-44Zm87 44 96-48v7l-96 48Z" fill="#aeb7b7" />
+      <path d="m249 138 87 44 96-48M249 179l87 44 96-48M249 220l87 44 96-48M249 259l87 44 96-48" />
+      <path d="M269 115v157m20-147v157m20-147v157M355 139v160m19-170v160m19-169v160m19-169v160" opacity=".55" />
+      <path d="m336 187 96-48v5l-96 48Zm0 41 96-48v5l-96 48Zm0 41 96-48v5l-96 48Z" fill="#dbe3e2" />
+      <path d="m266 101 52 26 64-32-53-26Z" fill="#e1e2dc" />
+      <path d="m281 96 29 15 38-19-29-15Z" fill="#bdc9cc" />
+      <path d="M281 96v8l29 15v-8Zm29 15 38-19v8l-38 19Z" fill="#a8bcc5" />
+      <path d="m362 93 23 11 19-9-23-12Z" fill="#d1d3cc" />
+      <path d="m385 104 19-9v6l-19 10Zm-23-11v6l23 12v-7Z" fill="#b7bfbb" />
+      <path d="m166 255 58 29v53l-58-29Z" fill="#cdd3d0" />
+      <path d="m224 284 34-17v53l-34 17Z" fill="#91aeba" fillOpacity=".7" />
+      <path d="m166 255 34-17 58 29-34 17Z" fill="#ecebe4" />
+      <path d="m166 276 58 29 34-17M185 265v53m20-43v53m32-49v53" opacity=".8" />
+      <path d="m365 310 58-29 36 18-58 29Z" fill="#e6e7e0" />
+      <path d="M365 310v14l36 18v-14Z" fill="#b7c3c7" />
+      <path d="m401 328 58-29v14l-58 29Z" fill="#89a7b4" fillOpacity=".7" />
+      <path d="m373 313 49-24m-40 29 49-24m-41 29 49-24" opacity=".6" />
+    </g>
+    <g className="mesh-fine" opacity=".5">
+      <path d="m238 84 97-49 108 54M236 81v8m210-4v8M446 114v143m-4-141h8m-8 139h8M267 362l38 19 100-50" />
+      <path d="m345 158 77-38m-77 56 77-38m-77 62 77-38m-77 57 77-38m-77 62 77-38m-77 57 77-38" opacity=".5" />
+    </g>
+    <g stroke="#8a9ca4" strokeWidth=".9">
+      <ellipse cx="126" cy="183" rx="21" ry="11" fill="#f4f2ed" /><path d="M105 183v8c0 6 9 11 21 11s21-5 21-11v-8" fill="#d5dedf" /><ellipse cx="126" cy="182" rx="21" ry="11" fill="#edf0ec" />
+      <ellipse cx="508" cy="225" rx="21" ry="11" fill="#f4f2ed" /><path d="M487 225v8c0 6 9 11 21 11s21-5 21-11v-8" fill="#d4c3bd" /><ellipse cx="508" cy="224" rx="21" ry="11" fill="#eededb" />
+      <ellipse cx="170" cy="345" rx="16" ry="8" fill="#d8e4e7" /><ellipse cx="461" cy="351" rx="16" ry="8" fill="#e5e7df" />
+      <path d="m120 182 6-3 6 3-6 3Zm382 42 6-3 6 3-6 3ZM165 345h10m281 351h10" />
+    </g>
+    <g fill="#b17d76"><circle cx="194" cy="207" r="2.5" /><circle cx="473" cy="207" r="2.5" /><circle cx="307" cy="399" r="2.5" /></g>
+    <g className="mesh-annotation"><text x="91" y="155">01 / IDENTITY</text><text x="470" y="197">03 / RESOURCE</text><text x="230" y="46">02 / PRIVATE MESH</text><text x="322" y="399">EXPLICIT BOUNDARIES</text></g>
+  </svg>;
+}
+
 const paths: Record<string, ReactNode> = {
   overview: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
   users: <><circle cx="9" cy="8" r="3" /><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6M21 21v-3a6 6 0 0 0-4-5" /></>,

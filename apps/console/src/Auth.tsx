@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Brand, Button, Field, Icon, Notice, safeMessage } from '@linklet/ui';
+import { Brand, Button, Field, Icon, MeshIllustration, Notice, safeMessage } from '@linklet/ui';
 import { ApiError, ControlPlaneClient } from './api';
 
 export function Auth({ client, onLogin, sessionMessage }: { client: ControlPlaneClient; onLogin: () => Promise<void>; sessionMessage?: string }) {
@@ -57,8 +57,9 @@ export function Auth({ client, onLogin, sessionMessage }: { client: ControlPlane
     <section className="auth-story" aria-label="About Linklet Console">
       <Brand product="Console" />
       <div className="auth-story-copy"><span className="eyebrow">The Network, Deliberately</span><h1>Clear boundaries.<br />Confident operations.</h1><p>One place to manage people, infrastructure, and the resources they are permitted to reach.</p>
-        <div className="auth-principles"><span><Icon name="shield" />Explicit access</span><span><Icon name="workers" />Independent enforcement</span><span><Icon name="audit" />Accountable changes</span></div>
       </div>
+      <div className="auth-architecture"><MeshIllustration /><span className="auth-architecture-caption">PRIVATE BY DESIGN / EXPLICIT BY DEFAULT</span></div>
+      <div className="auth-principles"><span><Icon name="shield" />Explicit access</span><span><Icon name="workers" />Independent enforcement</span><span><Icon name="audit" />Accountable changes</span></div>
       <span className="auth-footnote">Linklet Console <span className="mono">/ 01</span></span>
     </section>
     <main className="auth-main"><div className="auth-box">
