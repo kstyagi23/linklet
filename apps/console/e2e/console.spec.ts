@@ -26,6 +26,7 @@ test('Console login remains usable at a mobile browser viewport without a mobile
 for (const viewport of [{ name: 'desktop', width: 1440, height: 1000 }, { name: 'mobile', width: 390, height: 844 }]) {
   test(`Console fixture-based design and inventory remain accessible on ${viewport.name}`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
+    await page.clock.install();
     const organizationId = '00000000-0000-4000-8000-000000000012';
     const userId = '00000000-0000-4000-8000-000000000011';
     const identity = { user: { id: userId, email: 'design@example.test', display_name: 'Alex Morgan', email_verified: true, mfa_enabled: false }, memberships: [{ id: 'membership-fixture', organization_id: organizationId, role: 'owner', status: 'approved' }], organization_id: organizationId, role: 'owner' };
@@ -38,12 +39,24 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 1000 }, { name: 
       resources: [{ id: 'resource-fixture', name: 'Internal documentation', vpn_id: 'vpn-fixture', destination: '10.42.0.20/32', protocol: 'tcp', port_from: 443, port_to: 443, status: 'active' }],
       vpns: [{ id: 'vpn-fixture', name: 'Studio network', worker_id: 'worker-amsterdam', status: 'active', endpoint: '192.0.2.1:51820', country_code: 'NL', city: 'Amsterdam', public_key_confirmed: true }],
     };
+    let samples = 0;
+    const graphVpns = ['Studio network', 'Research cloud', 'Operations'].map((name, index) => ({ id: `graph-vpn-${index}`, name, worker_id: `graph-worker-${index}`, status: 'active', country_code: ['NL', 'DE', 'US'][index], city: ['Amsterdam', 'Frankfurt', 'Ashburn'][index] }));
+    const graphSnapshot = () => {
+      samples += 1;
+      const now = new Date().toISOString();
+      const plans = ['Studio desktop', 'Research laptop', 'Build runner'].map((_, index) => ({ id: `graph-plan-${index}`, device_id: `graph-device-${index}`, revision: 1, status: 'ready', is_safe: true, lease_until: new Date(Date.now() + 3_600_000).toISOString(), selected_configurations: [], vpn_ids: [graphVpns[index].id, graphVpns[(index + 1) % 3].id], previous_plan_id: null }));
+      const devices = ['Studio desktop', 'Research laptop', 'Build runner'].map((name, index) => ({ id: plans[index].device_id, name, platform: ['windows', 'macos', 'linux'][index], status: 'approved', last_seen_at: now, reported_state: 'connected',
+        traffic: { schema_version: 1, plan_id: plans[index].id, counter_epoch: `a000000${index}-1111-4111-8111-111111111111`, sampled_at: now, received_at: now, sample_tick_ms: samples * 10_000,
+          peers: plans[index].vpn_ids.map((vpn_id, peer) => ({ vpn_id, last_handshake_at: now, rx_bytes: String(samples * (peer + 1) * 1_048_576), tx_bytes: String(samples * (peer + 1) * 524_288) })) } }));
+      return { schema_version: 1, generated_at: now, poll_after_seconds: 10, traffic_source: 'device_wireguard', reachability: 'unchecked', truncated: false, devices, vpns: graphVpns, plans };
+    };
     // Public UI fixtures verify presentation only; the real-API smoke below remains separate.
     await page.route('**/api/v1/**', async route => {
       const path = new URL(route.request().url()).pathname;
       if (path.endsWith('/auth/login')) return route.fulfill({ json: { access_token: 'public-ui-fixture-access', refresh_token: 'public-ui-fixture-refresh', expires_in: 300 } });
       if (path.endsWith('/me')) return route.fulfill({ json: identity });
       if (path.endsWith('/admin/overview')) return route.fulfill({ json: { counts: { users: 24, devices: 18, workers: 3, vpns: 4, configurations: 7, resources: 12 }, pending_memberships: 2, pending_devices: 1, workers_pending: 1, plans_pending: 3 } });
+      if (path.endsWith('/admin/network-activity')) return route.fulfill({ json: graphSnapshot() });
       return route.fulfill({ json: { items: records[path.split('/').pop()!] ?? [] } });
     });
     await page.goto('http://127.0.0.1:5173');
@@ -52,7 +65,13 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 1000 }, { name: 
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Operational Health' })).toBeVisible();
     await expect(page.getByText('Unmeasured', { exact: true })).toBeVisible();
-    await expect(page.getByText(/not a live network topology/)).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Live network flow', exact: true })).toBeVisible();
+    await expect(page.getByText('Live updates', { exact: true })).toBeVisible();
+    await page.getByLabel('Inspect a connection').selectOption('device:graph-device-0');
+    await expect(page.locator('.flow-inspector')).toContainText('Device-reported peer');
+    await expect(page.locator('.flow-pulse')).toHaveCount(0);
+    await page.clock.runFor(10_050);
+    await expect(page.locator('.flow-pulse')).toHaveCount(12);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const accessibility = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
     expect(accessibility.violations.map(({ id, nodes }) => ({ id, targets: nodes.map(node => node.target) }))).toEqual([]);
