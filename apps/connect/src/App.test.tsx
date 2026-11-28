@@ -248,7 +248,7 @@ describe('Connect passive measured traffic', () => {
     await advance(35000);
     expect(diagnostics).toHaveBeenCalledTimes(3); expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
     expect(flow).toHaveTextContent('Traffic sample is stale');
-    expect(screen.getByRole('heading', { name: 'Connected', exact: true })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Connected' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
   });
 
@@ -257,7 +257,7 @@ describe('Connect passive measured traffic', () => {
       .mockImplementationOnce(async () => snapshot(measuredSample(12000)));
     const native = bridge({ diagnostics }, connectedStatus);
     await mount(native); await advance(4000);
-    expect(screen.getByRole('heading', { name: 'Connected', exact: true })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Connected' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
     expect(screen.getByText('Native traffic sampling failed.')).toBeInTheDocument();
     await advance(4000); expect(diagnostics).toHaveBeenCalledOnce(); expect(native.status).toHaveBeenCalledTimes(2);

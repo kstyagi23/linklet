@@ -27,9 +27,17 @@ def ensure_listener(settings: Settings, hostnames: list[str]) -> bool:
         keys.check_permissions(private_path)
     private = serialization.load_pem_private_key(private_path.read_bytes(), None)
     certificate = x509.load_pem_x509_certificate(certificate_path.read_bytes())
-    if private.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != certificate.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo):
+    if private.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    ) != certificate.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    ):
         raise ValueError("Listener certificate and protected key do not match")
-    names = list(certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value)
+    names = list(
+        certificate.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName
+        ).value
+    )
     for hostname in hostnames:
         try:
             address = ipaddress.ip_address(hostname)
@@ -37,13 +45,22 @@ def ensure_listener(settings: Settings, hostnames: list[str]) -> bool:
                 continue
             name = x509.IPAddress(address)
         except ValueError:
-            if len(hostname) > 253 or not all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", part) for part in hostname.split(".")):
-                raise ValueError("Listener hostname must be a valid literal IP or DNS name")
+            if len(hostname) > 253 or not all(
+                re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", part)
+                for part in hostname.split(".")
+            ):
+                raise ValueError(
+                    "Listener hostname must be a valid literal IP or DNS name"
+                )
             name = x509.DNSName(hostname.lower())
         if name not in names:
             names.append(name)
     now = datetime.now(UTC)
-    original = list(certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value)
+    original = list(
+        certificate.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName
+        ).value
+    )
     if names == original and certificate.not_valid_after_utc > now + timedelta(days=1):
         return False
     renewed = (
@@ -56,10 +73,14 @@ def ensure_listener(settings: Settings, hostnames: list[str]) -> bool:
         .not_valid_after(min(now + timedelta(days=365), keys.ca.not_valid_after_utc))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(x509.SubjectAlternativeName(names), critical=False)
-        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
+        )
         .sign(keys.ca_key, None)
     )
-    descriptor, temporary = tempfile.mkstemp(prefix="listener-", suffix=".tmp", dir=keys.directory)
+    descriptor, temporary = tempfile.mkstemp(
+        prefix="listener-", suffix=".tmp", dir=keys.directory
+    )
     try:
         with os.fdopen(descriptor, "wb") as output:
             output.write(renewed.public_bytes(serialization.Encoding.PEM))
@@ -78,7 +99,15 @@ def main():
     parser.add_argument("--hostname", action="append", default=[])
     args = parser.parse_args()
     changed = ensure_listener(Settings(), args.hostname)
-    print(json.dumps({"listener_certificate_updated": changed, "ca_preserved": True, "private_keys_preserved": True}))
+    print(
+        json.dumps(
+            {
+                "listener_certificate_updated": changed,
+                "ca_preserved": True,
+                "private_keys_preserved": True,
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -43,7 +43,7 @@ _HOST_ENV = {
     "PATH", "HOME", "USER", "LOGNAME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "COMSPEC",
     "PATHEXT", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "DOCKER_HOST", "DOCKER_CONTEXT",
     "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "XDG_RUNTIME_DIR",
-    "SSH_AUTH_SOCK", "CARGO_HOME", "RUSTUP_HOME",
+    "SSH_AUTH_SOCK", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN",
 }
 _TLS_CHECK = """import ipaddress,json,sys
 from datetime import UTC,datetime
@@ -97,10 +97,18 @@ def _checked(ctx: dict, argv: list[str], code: str, message: str, **kwargs):
 
 
 def _json(result, code: str = "invalid_worker_response") -> dict | list:
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError
+            value[key] = item
+        return value
+
     try:
         if not isinstance(result.stdout, str) or len(result.stdout) > 65536:
             raise ValueError
-        value = json.loads(result.stdout)
+        value = json.loads(result.stdout, object_pairs_hook=unique)
         if not isinstance(value, (dict, list)):
             raise ValueError
         return value
@@ -228,6 +236,9 @@ def _options(options: dict, env: dict[str, str], console_python: str, runner) ->
         raise LocalWorkerError("invalid_forwarding_mode", "Choose routed or explicit SNAT forwarding.")
     instance = _uuid(options.get("instance_id"), "instance_id")
     organization = _uuid(options.get("organization_id"), "organization_id")
+    country = options.get("wg_country_code")
+    if country is not None and (not isinstance(country, str) or not re.fullmatch(r"[A-Z]{2}", country)):
+        raise LocalWorkerError("invalid_worker_options", "wg_country_code must be an explicit two-letter uppercase country code; absent geography is not guessed.")
     process_env = {key: value for key, value in env.items() if key.upper() in _HOST_ENV}
     process_env.update({"LANG": "C", "LC_ALL": "C", "NODE_TLS_REJECT_UNAUTHORIZED": "1"})
     backend_env = dict(env)
@@ -333,11 +344,13 @@ def _native_tools(ctx: dict) -> None:
     families = {
         "wg": "wireguard-tools", "ip": "iproute2", "nft": "nftables", "sysctl": "procps",
         "unshare": "util-linux", "systemd-run": "systemd", "systemctl": "systemd",
-        "install": "coreutils", "stat": "coreutils", "id": "coreutils", "sha256sum": "coreutils",
+        "install": None, "stat": None, "id": None, "sha256sum": None,
     }
     for name, package in families.items():
         path = _trusted_tool(name)
         if path is None:
+            if package is None:
+                raise LocalWorkerError("native_worker_tools_untrusted", "The standard native installation/verification tools are missing or not root-controlled. Repair the trusted host tools administratively; no alternate executable was elevated.")
             packages.add(package)
         else:
             tools[name] = path
@@ -349,7 +362,7 @@ def _native_tools(ctx: dict) -> None:
     else:
         sudo = _trusted_tool("sudo")
         if sudo is None:
-            raise LocalWorkerError("worker_privilege_required", "Native worker/install operations need typed sudo; run the dashboard as your ordinary user and authorize only the worker operations.", ["sudo"])
+            raise LocalWorkerError("worker_privilege_required", "Native worker/install operations need trusted typed sudo; install/authorize it administratively, keep the dashboard unprivileged, and elevate only worker operations.")
         privilege = [sudo, "-n", "--"]
     ctx["privilege"] = privilege
     result = _checked(ctx, privilege + [tools["id"], "-u"], "worker_privilege_required", "Authorize native worker operations with sudo -v in a terminal, then retry as the ordinary dashboard user. No password is read from token stdin.")
@@ -392,7 +405,7 @@ def _build_native(ctx: dict) -> str:
     cargo = ctx["options"].get("cargo_path") or shutil.which("cargo", path=ctx["process_env"].get("PATH"))
     if not cargo:
         raise LocalWorkerError("cargo_required", "The parent must provide the Rust/Cargo toolchain to build the trusted local Node binary.")
-    _checked(ctx, [str(cargo), "build", "--release", "--locked", "-p", "linklet-node"], "node_build_failed", "The trusted repository Node binary did not build. Fix the build before requesting privileged worker operations.", timeout=1200)
+    _checked(ctx, [str(cargo), "build", "--release", "--locked", "-p", "linklet-node", "--target-dir", str(ctx["root"] / "target")], "node_build_failed", "The trusted repository Node binary did not build. Fix the build before requesting privileged worker operations.", timeout=1200)
     binary = ctx["root"] / "target" / "release" / ("linklet-node.exe" if ctx["system"] == "Windows" else "linklet-node")
     if binary.is_symlink() or not binary.is_file():
         raise LocalWorkerError("node_binary_missing", "Cargo did not produce the expected repository Node binary; arbitrary executable overrides are not accepted.")
@@ -414,7 +427,8 @@ def _build_native(ctx: dict) -> str:
     _checked(ctx, ctx["privilege"] + [ctx["tools"]["install"], "-T", "--mode=0755", "--owner=0", "--group=0", "--", str(binary), destination], "worker_install_failed", "Could not copy the trusted build to a root-controlled worker-only location.")
     copied = _native_stat(ctx, destination)
     verified = _checked(ctx, ctx["privilege"] + [ctx["tools"]["sha256sum"], "--", destination], "unsafe_worker_binary", "The protected Node copy could not be verified.")
-    if copied is None or copied[0] != 0 or copied[1] & 0o022 or copied[2] != 1 or copied[3] != "regular file" or verified.stdout.split()[0] != digest:
+    checksum = verified.stdout.split()
+    if copied is None or copied[0] != 0 or copied[1] & 0o022 or copied[2] != 1 or copied[3] != "regular file" or not checksum or checksum[0] != digest:
         raise LocalWorkerError("unsafe_worker_binary", "The protected Node copy differs from the trusted build or its permissions are unsafe; it was not executed.")
     return destination
 
@@ -468,6 +482,8 @@ def _docker_failure(result, stage: str) -> LocalWorkerError:
         return LocalWorkerError("docker_net_admin_required", "The Linux Docker runtime must permit NET_ADMIN and kernel WireGuard/nftables in an isolated container; --privileged is not used.")
     if stage == "kernel":
         return LocalWorkerError("docker_kernel_wireguard_unavailable", "The Docker Linux host/VM kernel lacks usable WireGuard. Enable supported kernel/runtime capabilities explicitly; wireguard-go or a Windows firewall is not substituted.")
+    if stage == "egress":
+        return LocalWorkerError("invalid_egress_interface", "The selected egress does not exist inside the Docker bridge container. Choose its real interface, normally eth0, rather than a host interface name.")
     return LocalWorkerError("docker_runtime_unavailable", "Docker could not complete the requested worker operation. Start a supported Linux engine and resolve runtime/virtualization permissions; no license acceptance or reboot was attempted.")
 
 
@@ -537,7 +553,7 @@ def _prepare_docker(ctx: dict) -> list[str]:
             raise LocalWorkerError("docker_forwarding_unavailable", "Docker must support IPv4 forwarding scoped to the container network namespace; no host-global sysctl fallback is used.")
         ctx["egress"] = ctx["egress"] or ("eth0" if ctx["forwarding"] == "snat" else None)
         if ctx["egress"]:
-            links = _json(_docker_probe(ctx, "/usr/sbin/ip", "-j", "-d", "link", "show", "dev", ctx["egress"], network="bridge"))
+            links = _json(_docker_probe(ctx, "/usr/sbin/ip", "-j", "-d", "link", "show", "dev", ctx["egress"], network="bridge", stage="egress"))
             if not isinstance(links, list) or len(links) != 1 or links[0].get("ifname") != ctx["egress"] or "UP" not in links[0].get("flags", []) or links[0].get("linkinfo", {}).get("info_kind") == "wireguard":
                 raise LocalWorkerError("invalid_egress_interface", "Docker SNAT egress must exist inside the bridge container, normally eth0; host interface names were not guessed or used.")
         _check_udp_port(ctx["port"])
@@ -587,6 +603,9 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
             if not state.is_absolute():
                 raise LocalWorkerError("unsafe_worker_state_path", "Simulation state must use an absolute current-user protected directory.")
             ctx["node_state"] = str(state)
+            if ctx["forwarding"] == "snat" and ctx["egress"] is None:
+                ctx["egress"] = "simulation0"
+                ctx["warnings"].append("Simulation egress is a placeholder only; no interface, forwarding, or VPN is provisioned.")
         node = ([] if ctx["dry_run"] else ctx["privilege"]) + [binary]
     else:
         common = _prepare_docker(ctx)
@@ -605,7 +624,9 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
             raise LocalWorkerError("invalid_enrollment_token", "The backend did not provide a bounded one-use enrollment token; no Node enrollment was attempted.")
         enrollment = ["enroll", "--control-plane-url", ctx["server_url"], "--name", ctx["name"], "--state-dir", ctx["node_state"], "--token-stdin"]
         if ctx["backend"] == "docker":
-            enrollment_node = common + ["--name", "linklet-enroll-" + uuid.uuid4().hex, "--interactive", "--mount", f"type=bind,source={ctx['api_ca']},target=/run/linklet-api-ca.pem,readonly", ctx["image"]]
+            # The public pin may be user-owned mode 0600; only this single read-only
+            # file is exposed. Runtime Node receives NET_ADMIN, not this read capability.
+            enrollment_node = common + ["--name", "linklet-enroll-" + uuid.uuid4().hex, "--interactive", "--cap-add=DAC_READ_SEARCH", "--mount", f"type=bind,source={ctx['api_ca']},target=/run/linklet-api-ca.pem,readonly", ctx["image"]]
             enrollment += ["--enrollment-ca", "/run/linklet-api-ca.pem"]
         else:
             enrollment_node = node
@@ -632,7 +653,11 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
     gateway = _backend(ctx, "launcher-worker-gateway", *gateway_args)
     vpn_id = _uuid(gateway.get("vpn_id"), "backend vpn_id")
     revision = gateway.get("desired_revision")
-    if gateway.get("worker_id") != worker_id or type(revision) is not int or revision < 1:
+    if (
+        gateway.get("worker_id") != worker_id or type(revision) is not int or revision < 1
+        or gateway.get("endpoint") != ctx["endpoint"] or gateway.get("interface_name") != ctx["interface"]
+        or gateway.get("listen_port") != ctx["port"] or gateway.get("server_address") != ctx["server_address"]
+    ):
         raise LocalWorkerError("invalid_gateway_metadata", "The backend did not return this owned worker/VPN and a positive desired revision.")
     run_args = ["run", "--state-dir", ctx["node_state"], "--forwarding-mode", ctx["forwarding"], "--heartbeat-seconds", "5"]
     if ctx["egress"]:
@@ -667,6 +692,7 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
         "worker_id": worker_id, "vpn_id": vpn_id, "desired_revision": revision,
         "backend": ctx["backend"], "simulation": ctx["dry_run"], "provisioned": False,
         "ready": False, "node_state_dir": ctx["node_state"], "warnings": ctx["warnings"], **extra,
+        "ready_after": datetime.now(UTC).timestamp(),
     }
 
 
@@ -686,18 +712,28 @@ def wait_local_worker(prepared: dict, options: dict, env: dict[str, str], consol
             valid_key = len(key) == 32 and key != bytes(32) and base64.b64encode(key).decode() == public_key
         except ValueError:
             pass
+    last_seen = value.get("last_seen_at")
+    if isinstance(last_seen, str):
+        try:
+            seen_at = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
+            last_seen = seen_at.timestamp() if seen_at.tzinfo is not None else None
+        except ValueError:
+            last_seen = None
+    fresh = type(last_seen) in {int, float} and last_seen >= prepared["ready_after"]
     ready = (
         not prepared.get("simulation", False) and not ctx["dry_run"]
         and type(revision) is int and type(applied) is int
         and applied == revision and applied >= prepared["desired_revision"]
         and value.get("control_status") == "connected" and value.get("public_key_ready") is True
         and valid_key and value.get("error_code") is None and value.get("status") != "revoked"
+        and fresh
     )
     status = {
         "worker_id": prepared["worker_id"], "vpn_id": prepared["vpn_id"],
         "desired_revision": revision if type(revision) is int else 0,
         "applied_revision": applied if type(applied) is int else 0,
         "control_connected": value.get("control_status") == "connected",
+        "fresh_heartbeat": fresh,
         "public_key_ready": valid_key and value.get("public_key_ready") is True,
         "simulation": prepared.get("simulation", False) or ctx["dry_run"],
         "provisioned": ready,

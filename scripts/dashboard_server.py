@@ -16,7 +16,16 @@ from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 MAX_REQUEST = 64 * 1024
 MAX_RESPONSE = 8 * 1024 * 1024
-HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"}
+HOP_HEADERS = {
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+}
 
 
 class DashboardServer(ThreadingHTTPServer):
@@ -53,9 +62,22 @@ class DashboardServer(ThreadingHTTPServer):
 def handler_type(root: Path, backend: str, context: ssl.SSLContext | None):
     """Each process has one immutable document root and proxy origin."""
     parsed = urlsplit(backend)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
-        raise ValueError("Backend must be a configured HTTP(S) origin without credentials")
-    if parsed.scheme == "http" and not ipaddress.ip_address(parsed.hostname).is_loopback:
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(
+            "Backend must be a configured HTTP(S) origin without credentials"
+        )
+    if (
+        parsed.scheme == "http"
+        and not ipaddress.ip_address(parsed.hostname).is_loopback
+    ):
         raise ValueError("Plaintext backend proxying is restricted to loopback")
     root = root.resolve(strict=True)
     if not (root / "index.html").is_file():
@@ -75,7 +97,15 @@ def handler_type(root: Path, backend: str, context: ssl.SSLContext | None):
             # Query strings can contain verification tokens; never log request data.
             return
 
-        def respond(self, status, content: bytes, mime="application/json", *, headers=None, close=False):
+        def respond(
+            self,
+            status,
+            content: bytes,
+            mime="application/json",
+            *,
+            headers=None,
+            close=False,
+        ):
             self.send_response(status)
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(content)))
@@ -91,22 +121,35 @@ def handler_type(root: Path, backend: str, context: ssl.SSLContext | None):
 
         def route(self):
             path = urlsplit(self.path).path
-            proxy = path.startswith("/api/v1/") or path in {"/api/v1", "/openapi.json", "/livez", "/readyz", "/docs", "/docs/oauth2-redirect"}
+            proxy = path.startswith("/api/v1/") or path in {
+                "/api/v1",
+                "/openapi.json",
+                "/livez",
+                "/readyz",
+                "/docs",
+                "/docs/oauth2-redirect",
+            }
             if proxy:
                 self.proxy()
             elif self.command in {"GET", "HEAD"}:
                 self.static(path)
             else:
-                self.respond(405, b'{"error":{"code":"method_not_allowed"}}', close=True)
+                self.respond(
+                    405, b'{"error":{"code":"method_not_allowed"}}', close=True
+                )
 
         def proxy(self):
             if self.headers.get("Transfer-Encoding"):
-                self.respond(411, b'{"error":{"code":"content_length_required"}}', close=True)
+                self.respond(
+                    411, b'{"error":{"code":"content_length_required"}}', close=True
+                )
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
-                self.respond(400, b'{"error":{"code":"invalid_content_length"}}', close=True)
+                self.respond(
+                    400, b'{"error":{"code":"invalid_content_length"}}', close=True
+                )
                 return
             if not 0 <= length <= MAX_REQUEST:
                 self.respond(413, b'{"error":{"code":"request_too_large"}}', close=True)
@@ -114,12 +157,31 @@ def handler_type(root: Path, backend: str, context: ssl.SSLContext | None):
             try:
                 content = self.rfile.read(length) if length else None
                 if length and len(content) != length:
-                    self.respond(400, b'{"error":{"code":"incomplete_request"}}', close=True)
+                    self.respond(
+                        400, b'{"error":{"code":"incomplete_request"}}', close=True
+                    )
                     return
-                connection_headers = {part.strip().lower() for part in self.headers.get("Connection", "").split(",")}
-                excluded = HOP_HEADERS | connection_headers | {"host", "content-length", "forwarded"}
-                headers = {name: value for name, value in self.headers.items() if name.lower() not in excluded and not name.lower().startswith("x-forwarded-")}
-                request = Request(backend.rstrip("/") + self.path, data=content, method=self.command, headers=headers)
+                connection_headers = {
+                    part.strip().lower()
+                    for part in self.headers.get("Connection", "").split(",")
+                }
+                excluded = (
+                    HOP_HEADERS
+                    | connection_headers
+                    | {"host", "content-length", "forwarded"}
+                )
+                headers = {
+                    name: value
+                    for name, value in self.headers.items()
+                    if name.lower() not in excluded
+                    and not name.lower().startswith("x-forwarded-")
+                }
+                request = Request(
+                    backend.rstrip("/") + self.path,
+                    data=content,
+                    method=self.command,
+                    headers=headers,
+                )
                 try:
                     response = opener.open(request, timeout=10)
                 except HTTPError as error:
@@ -127,17 +189,42 @@ def handler_type(root: Path, backend: str, context: ssl.SSLContext | None):
                 with response:
                     payload = response.read(MAX_RESPONSE + 1)
                     if len(payload) > MAX_RESPONSE:
-                        self.respond(502, b'{"error":{"code":"upstream_response_too_large"}}', close=True)
+                        self.respond(
+                            502,
+                            b'{"error":{"code":"upstream_response_too_large"}}',
+                            close=True,
+                        )
                         return
-                    excluded = HOP_HEADERS | {"content-length", "content-type", "server", "date", "x-content-type-options"}
-                    forwarded = {name: value for name, value in response.headers.items() if name.lower() not in excluded}
-                    self.respond(response.status, payload, response.headers.get("Content-Type", "application/json"), headers=forwarded)
+                    excluded = HOP_HEADERS | {
+                        "content-length",
+                        "content-type",
+                        "server",
+                        "date",
+                        "x-content-type-options",
+                    }
+                    forwarded = {
+                        name: value
+                        for name, value in response.headers.items()
+                        if name.lower() not in excluded
+                    }
+                    self.respond(
+                        response.status,
+                        payload,
+                        response.headers.get("Content-Type", "application/json"),
+                        headers=forwarded,
+                    )
             except (OSError, URLError, TimeoutError):
-                self.respond(502, b'{"error":{"code":"control_plane_unavailable"}}', close=True)
+                self.respond(
+                    502, b'{"error":{"code":"control_plane_unavailable"}}', close=True
+                )
 
         def static(self, encoded: str):
             path = unquote(encoded)
-            if "\\" in path or "\x00" in path or any(part.startswith(".") for part in path.split("/")):
+            if (
+                "\\" in path
+                or "\x00" in path
+                or any(part.startswith(".") for part in path.split("/"))
+            ):
                 self.respond(404, b'{"error":{"code":"not_found"}}')
                 return
             target = (root / path.lstrip("/")).resolve()
@@ -157,9 +244,15 @@ def handler_type(root: Path, backend: str, context: ssl.SSLContext | None):
             mime = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
             if target.suffix in {".js", ".mjs"}:
                 mime = "application/javascript"
-            headers = {"Cache-Control": "no-store" if target.name == "index.html" else "public, max-age=3600"}
+            headers = {
+                "Cache-Control": "no-store"
+                if target.name == "index.html"
+                else "public, max-age=3600"
+            }
             if target.name == "index.html":
-                headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+                headers["Content-Security-Policy"] = (
+                    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+                )
             self.respond(200, payload, mime, headers=headers)
 
         do_GET = route
@@ -192,7 +285,11 @@ def main():
 
     if ":" in args.host:
         DashboardServer.address_family = socket.AF_INET6
-    context = ssl.create_default_context(cafile=str(args.backend_ca)) if args.backend_ca else None
+    context = (
+        ssl.create_default_context(cafile=str(args.backend_ca))
+        if args.backend_ca
+        else None
+    )
     handler = handler_type(args.root, args.backend, context)
     server = DashboardServer((args.host, args.port), handler)
     if args.tls_cert:
