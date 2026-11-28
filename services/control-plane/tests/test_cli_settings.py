@@ -12,13 +12,13 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 import pytest
+from alembic.script import ScriptDirectory
 from conftest import PASSWORD, csr
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import inspect, select, text
 
 from alembic import command
-from alembic.script import ScriptDirectory
 from linklet_control.api import create_app
 from linklet_control.cli import bootstrap, migrate, migration_config
 from linklet_control.crypto import initialize_secrets, password_matches, write_secret
