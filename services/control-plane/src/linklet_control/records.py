@@ -100,7 +100,7 @@ def plan_gateway_ids(plan: ConnectionPlan) -> dict[str, str]:
     return result
 
 
-def traffic_plan_current(plan: ConnectionPlan, now: float) -> bool:
+def traffic_plan_current(plan, now: float) -> bool:
     return (
         plan.status == "ready"
         and plan.is_safe

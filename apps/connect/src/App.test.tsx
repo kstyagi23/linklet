@@ -1,10 +1,12 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TrafficSample } from '@linklet/ui';
 import { App } from './App';
 import { BridgeError } from './bridge';
+import { Diagnostics } from './Diagnostics';
 import { selectionConflicts } from './selection';
-import type { Catalog, ConnectBridge, Status } from './types';
+import type { Catalog, ConnectBridge, Diagnostics as DiagnosticsData, Status } from './types';
 
 const status: Status = { schema_version: 1, state: 'disconnected', simulation: false, authenticated: true, device: { id: 'device-one', name: 'Test Desktop', platform: 'windows', status: 'approved' }, selected_configurations: [], plan_id: null, revision: null, expires_at: null, reachability: 'unchecked', error: null, operation_pending: false };
 const catalog: Catalog = { vpns: [
@@ -21,16 +23,17 @@ describe('Connect trust and selection', () => {
     const native = bridge({ available: false }); render(<App bridge={native} />);
     expect(screen.getByRole('heading', { name: 'Desktop bridge unavailable' })).toBeInTheDocument();
     expect(screen.getByText(/this browser never fetches the IPC credential/i)).toBeInTheDocument();
-    expect(native.status).not.toHaveBeenCalled(); expect(native.catalog).not.toHaveBeenCalled();
+    expect(native.status).not.toHaveBeenCalled(); expect(native.catalog).not.toHaveBeenCalled(); expect(native.diagnostics).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Connect selection' })).not.toBeInTheDocument();
   });
 
-  it('labels the architectural centerpiece as illustration rather than reported topology', () => {
-    const { container } = render(<App bridge={bridge({ available: false })} />);
-    expect(screen.getByText('Architectural illustration')).toBeInTheDocument();
-    expect(screen.getByText('Not live topology')).toBeInTheDocument();
-    expect(container.querySelector('figure svg')).toHaveAttribute('aria-hidden', 'true');
-    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  it('shows unavailable live telemetry without illustrative or invented peer connections', () => {
+    render(<App bridge={bridge({ available: false })} />);
+    const flow = screen.getByRole('region', { name: 'Live network flow' });
+    expect(within(flow).getByText('Live telemetry unavailable')).toBeInTheDocument();
+    expect(within(flow).queryByRole('button')).not.toBeInTheDocument();
+    expect(flow.querySelector('.flow-pulse')).not.toBeInTheDocument();
+    expect(screen.queryByText('Architectural illustration')).not.toBeInTheDocument();
   });
 
   it('validates login and never exposes service tokens, keys, or raw plans', async () => {
@@ -127,5 +130,160 @@ describe('Connect trust and selection', () => {
     await user.click(screen.getByRole('button', { name: 'Disconnect' }));
     await waitFor(() => expect(native.disconnect).toHaveBeenCalledOnce());
     expect(await screen.findByRole('heading', { name: 'Disconnected' })).toBeInTheDocument();
+  });
+
+  it('rejects unsafe legacy numeric diagnostic counters rather than rounding them', () => {
+    render(<Diagnostics data={{ status, native_verified: false, peers: [{ vpn_id: 'vpn-one', last_handshake_at: null, rx_bytes: Number.MAX_SAFE_INTEGER + 1, tx_bytes: 1.5 }] }} catalog={catalog} onClose={() => {}} />);
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByText('Not measured')).toHaveLength(2);
+    expect(table).not.toHaveTextContent('PB');
+  });
+});
+
+const connectedStatus: Status = { ...status, state: 'connected', plan_id: 'a1111111-1111-4111-8111-111111111111', revision: 1, selected_configurations: ['configuration-one'] };
+const epoch = 'b1111111-1111-4111-8111-111111111111';
+
+function measuredSample(tick: number, rx = '4096', tx = '2048', counterEpoch = epoch): TrafficSample {
+  return { schema_version: 1, plan_id: connectedStatus.plan_id!, counter_epoch: counterEpoch, sampled_at: new Date(Date.now()).toISOString(), sample_tick_ms: tick,
+    peers: [{ vpn_id: 'vpn-one', last_handshake_at: null, rx_bytes: rx, tx_bytes: tx }] };
+}
+
+function snapshot(traffic: TrafficSample | null, state = connectedStatus): DiagnosticsData {
+  return { status: state, native_verified: false, peers: [], traffic };
+}
+
+describe('Connect passive measured traffic', () => {
+  let hidden = false;
+  beforeEach(() => {
+    hidden = false; vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-28T09:00:00Z'));
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  });
+  afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  async function mount(native: ConnectBridge) { await act(async () => { render(<App bridge={native} />); }); }
+  async function advance(milliseconds: number) { await act(async () => { await vi.advanceTimersByTimeAsync(milliseconds); }); }
+
+  it('uses one native peer for same-VPN applied configurations, not draft selections, and animates only after positive measured deltas', async () => {
+    const applied = { ...connectedStatus, selected_configurations: ['configuration-one', 'configuration-three'] };
+    const expandedCatalog = { vpns: [{ ...catalog.vpns[0], configurations: [...catalog.vpns[0].configurations, { ...catalog.vpns[0].configurations[0], id: 'configuration-three', name: 'More research' }] }, catalog.vpns[1]] };
+    const diagnostics = vi.fn().mockImplementationOnce(async () => snapshot(measuredSample(4000), applied))
+      .mockImplementationOnce(async () => snapshot(measuredSample(8000, '8192', '4096'), applied));
+    const native = bridge({ catalog: vi.fn().mockResolvedValue(expandedCatalog), diagnostics }, applied);
+    await mount(native);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Operations tools in Operations' }));
+    const flow = screen.getByRole('region', { name: 'Live network flow' });
+    expect(within(flow).queryByRole('button', { name: 'Inspect Operations' })).not.toBeInTheDocument();
+    await advance(4000);
+    expect(native.status).toHaveBeenCalledOnce(); expect(diagnostics).toHaveBeenCalledOnce();
+    expect(flow.querySelectorAll('.flow-node')).toHaveLength(2);
+    expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
+    expect(flow.querySelector('.live-flow-totals')).toHaveTextContent('Not measured');
+    fireEvent.click(within(flow).getByRole('button', { name: 'Inspect Research' }));
+    expect(flow).toHaveTextContent('Sent 2 KB / received 4 KB');
+    await advance(4000);
+    expect(diagnostics).toHaveBeenCalledTimes(2); expect(native.status).toHaveBeenCalledOnce();
+    expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(2);
+    expect(flow).toHaveTextContent('TX 512 B/s'); expect(flow).toHaveTextContent('RX 1 KB/s');
+    expect(native.select).not.toHaveBeenCalled();
+    expect(screen.getByText('Applied configurations').nextElementSibling).toHaveTextContent('2');
+  });
+
+  it.each([
+    ['counter epoch reset', () => measuredSample(12000, '20', '10', 'c1111111-1111-4111-8111-111111111111')],
+    ['duplicate sample tick', () => measuredSample(8000, '12288', '8192')],
+    ['decreased counter', () => measuredSample(12000, '20', '10')],
+  ] as const)('stops motion and returns rates to unmeasured after %s', async (_name, next) => {
+    const diagnostics = vi.fn().mockImplementationOnce(async () => snapshot(measuredSample(4000)))
+      .mockImplementationOnce(async () => snapshot(measuredSample(8000, '8192', '4096')))
+      .mockImplementationOnce(async () => snapshot(next()));
+    await mount(bridge({ diagnostics }, connectedStatus));
+    await advance(8000);
+    const flow = screen.getByRole('region', { name: 'Live network flow' });
+    expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(2);
+    await advance(4000);
+    expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
+    expect(flow.querySelector('.live-flow-totals')).toHaveTextContent('Sampled transmitNot measured');
+    expect(flow.querySelector('.live-flow-totals')).toHaveTextContent('Sampled receiveNot measured');
+  });
+
+  it.each([{ name: 'simulation', simulation: true, preview: false }, { name: 'development preview', simulation: false, preview: true }])('ignores populated native counters and peers in $name', async mode => {
+    const state = { ...connectedStatus, simulation: mode.simulation };
+    const diagnostics = vi.fn().mockImplementation(async () => ({ ...snapshot(measuredSample(4000), state), native_verified: true,
+      peers: [{ vpn_id: 'vpn-one', last_handshake_at: null, rx_bytes: 4096, tx_bytes: 2048 }] }));
+    const native = bridge({ preview: mode.preview, diagnostics }, state);
+    await mount(native); await advance(8000);
+    expect(diagnostics).not.toHaveBeenCalled();
+    const flow = screen.getByRole('region', { name: 'Live network flow' });
+    expect(within(flow).getByText('Traffic not measured in simulation', { exact: true })).toBeInTheDocument();
+    expect(flow.querySelectorAll('.flow-node')).toHaveLength(0); expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
+    expect(flow).not.toHaveTextContent(/\b0 B\b/);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'View diagnostics' })); });
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).queryByRole('table')).not.toBeInTheDocument();
+    expect(within(dialog).getByText('Not natively verified')).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('Traffic not measured in simulation');
+  });
+
+  it('pauses hidden reads and motion, then resumes one diagnostics read when visible', async () => {
+    const started = Date.now(); let reads = 0;
+    const diagnostics = vi.fn().mockImplementation(async () => snapshot(measuredSample(Date.now() - started, String(++reads * 4096), String(reads * 2048))));
+    await mount(bridge({ diagnostics }, connectedStatus)); await advance(8000);
+    const flow = screen.getByRole('region', { name: 'Live network flow' });
+    expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(2);
+    hidden = true; act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
+    await advance(16000); expect(diagnostics).toHaveBeenCalledTimes(2);
+    hidden = false; await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(diagnostics).toHaveBeenCalledTimes(3); expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(2);
+  });
+
+  it('expires animation after 30s even when the next diagnostics read hangs, without blocking Disconnect', async () => {
+    const diagnostics = vi.fn().mockImplementationOnce(async () => snapshot(measuredSample(4000)))
+      .mockImplementationOnce(async () => snapshot(measuredSample(8000, '8192', '4096')))
+      .mockImplementationOnce(() => new Promise<DiagnosticsData>(() => {}));
+    const native = bridge({ diagnostics }, connectedStatus);
+    await mount(native); await advance(8000);
+    const flow = screen.getByRole('region', { name: 'Live network flow' });
+    expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(2);
+    await advance(35000);
+    expect(diagnostics).toHaveBeenCalledTimes(3); expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
+    expect(flow).toHaveTextContent('Traffic sample is stale');
+    expect(screen.getByRole('heading', { name: 'Connected', exact: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
+  });
+
+  it('keeps telemetry failures separate from native status and backs off diagnostics reads', async () => {
+    const diagnostics = vi.fn().mockRejectedValueOnce(new Error('Native traffic sampling failed.'))
+      .mockImplementationOnce(async () => snapshot(measuredSample(12000)));
+    const native = bridge({ diagnostics }, connectedStatus);
+    await mount(native); await advance(4000);
+    expect(screen.getByRole('heading', { name: 'Connected', exact: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
+    expect(screen.getByText('Native traffic sampling failed.')).toBeInTheDocument();
+    await advance(4000); expect(diagnostics).toHaveBeenCalledOnce(); expect(native.status).toHaveBeenCalledTimes(2);
+    await advance(4000); expect(diagnostics).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Native traffic sampling failed.')).not.toBeInTheDocument();
+  });
+
+  it.each(['Apply candidate', 'Disconnect', 'Sign out'])('discards an in-flight telemetry response after %s', async action => {
+    let finish!: (data: DiagnosticsData) => void;
+    const pending = new Promise<DiagnosticsData>(resolve => { finish = resolve; });
+    const native = bridge({ diagnostics: vi.fn().mockReturnValue(pending) }, connectedStatus);
+    await mount(native); await advance(4000);
+    expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
+    if (action === 'Apply candidate') fireEvent.click(screen.getByRole('checkbox', { name: 'Operations tools in Operations' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: action })); });
+    await act(async () => { finish(snapshot(measuredSample(4000))); });
+    const flow = screen.getByRole('region', { name: 'Live network flow' });
+    expect(within(flow).queryByText('Live updates')).not.toBeInTheDocument();
+    expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
+    if (action === 'Apply candidate') {
+      expect(native.select).toHaveBeenCalledWith(['configuration-one', 'configuration-two']);
+      expect(screen.getByText('Applied configurations').nextElementSibling).toHaveTextContent('1');
+      expect(within(flow).queryByRole('button', { name: 'Inspect Operations' })).not.toBeInTheDocument();
+    } else {
+      expect(action === 'Disconnect' ? native.disconnect : native.logout).toHaveBeenCalledOnce();
+      expect(flow.querySelectorAll('.flow-node')).toHaveLength(0);
+    }
   });
 });

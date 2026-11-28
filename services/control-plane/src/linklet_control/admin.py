@@ -37,7 +37,6 @@ from .planner import invalidate_plans, reconcile_workers
 from .records import (
     audit,
     catalog_record,
-    plan_gateway_ids,
     public_record,
     tenant_object,
     traffic_plan_current,
@@ -790,9 +789,33 @@ def network_activity(principal: Reader, session: DB, limit: ACTIVITY_LIMIT = 100
         .group_by(ConnectionPlan.device_id)
         .subquery()
     )
+    gateway_columns = [
+        expression.label(f"{field}_{index}")
+        for index in range(MAX_TRAFFIC_PEERS)
+        for field, expression in (
+            ("vpn", ConnectionPlan.candidate["gateways"][index]["vpn_id"].as_string()),
+            ("worker", ConnectionPlan.candidate["gateways"][index]["worker_id"].as_string()),
+        )
+    ]
     plans = list(
-        session.scalars(
-            select(ConnectionPlan)
+        session.execute(
+            select(
+                ConnectionPlan.id,
+                ConnectionPlan.device_id,
+                ConnectionPlan.user_id,
+                ConnectionPlan.revision,
+                ConnectionPlan.status,
+                ConnectionPlan.is_safe,
+                ConnectionPlan.lease_until,
+                ConnectionPlan.grant_deadline,
+                ConnectionPlan.selected_configurations,
+                ConnectionPlan.previous_plan_id,
+                ConnectionPlan.candidate["gateways"][MAX_TRAFFIC_PEERS]["vpn_id"]
+                .as_string()
+                .is_not(None)
+                .label("gateway_overflow"),
+                *gateway_columns,
+            )
             .join(latest, ConnectionPlan.device_id == latest.c.device_id)
             .outerjoin(safe, ConnectionPlan.device_id == safe.c.device_id)
             .join(
@@ -815,9 +838,15 @@ def network_activity(principal: Reader, session: DB, limit: ACTIVITY_LIMIT = 100
     gateway_ids = {}
     selections = {}
     for plan in plans:
-        references = plan_gateway_ids(plan)
-        truncated |= len(references) > MAX_TRAFFIC_PEERS
-        gateway_ids[plan.id] = dict(list(references.items())[:MAX_TRAFFIC_PEERS])
+        truncated |= plan.gateway_overflow
+        gateway_ids[plan.id] = {}
+        for index in range(MAX_TRAFFIC_PEERS):
+            vpn_id, worker_id = getattr(plan, f"vpn_{index}"), getattr(plan, f"worker_{index}")
+            if all(isinstance(item, str) and len(item) == 36 for item in (vpn_id, worker_id)):
+                try:
+                    gateway_ids[plan.id][str(UUID(vpn_id))] = str(UUID(worker_id))
+                except ValueError:
+                    continue
         selected = plan.selected_configurations
         selected = selected if isinstance(selected, list) else []
         truncated |= len(selected) > 64

@@ -10,6 +10,9 @@ test('Browser Connect honestly exposes no native bridge or fake connected state'
   await expect(page.getByText('Native bridge unavailable in browser')).toBeVisible();
   await expect(page.getByRole('checkbox')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Connected', exact: true })).toHaveCount(0);
+  await expect(page.getByText('Live telemetry unavailable', { exact: true })).toBeVisible();
+  await expect(page.locator('.connect-live-flow .flow-node')).toHaveCount(0);
+  await expect(page.locator('.connect-live-flow .flow-pulse')).toHaveCount(0);
   expect(ipcRequests).toEqual([]);
   await page.screenshot({ path: testInfo.outputPath('connect-browser.png'), fullPage: true });
   const accessibility = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
@@ -30,7 +33,10 @@ for (const viewport of [{ name: 'desktop', width: 1120, height: 840 }, { name: '
     await page.setViewportSize(viewport);
     await page.goto(process.env.LINKLET_CONNECT_PREVIEW_URL!);
     await expect(page.getByRole('heading', { name: 'Simulation: no tunnel', exact: true })).toBeVisible();
-    await expect(page.getByText('Not live topology', { exact: true })).toBeVisible();
+    await expect(page.getByText('Traffic not measured in simulation', { exact: true })).toBeVisible();
+    await expect(page.locator('.connect-live-flow .flow-node')).toHaveCount(0);
+    await expect(page.locator('.connect-live-flow .flow-pulse')).toHaveCount(0);
+    await expect(page.locator('.connect-live-flow')).not.toContainText(/\b0 B\b/);
     const design = page.getByRole('checkbox', { name: 'Design resources in Preview research', exact: true });
     await expect(design).toBeVisible();
     await design.focus();
@@ -49,6 +55,8 @@ for (const viewport of [{ name: 'desktop', width: 1120, height: 840 }, { name: '
     await page.getByRole('button', { name: 'Preview candidate', exact: true }).click();
     await expect(page.getByText('Preview candidate saved. No tunnel has been activated.', { exact: true })).toBeVisible();
     await expect(page.getByText('Preview saved', { exact: true })).toBeVisible();
+    await expect(page.locator('.connect-live-flow .flow-node')).toHaveCount(0);
+    await expect(page.locator('.connect-live-flow .flow-pulse')).toHaveCount(0);
     await page.getByRole('button', { name: 'View diagnostics', exact: true }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await expect(page.getByText('Not natively verified', { exact: true })).toBeVisible();
