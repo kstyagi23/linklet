@@ -163,7 +163,12 @@ def launcher_status(settings: Settings, selection: LauncherSelection) -> dict:
         if usable:
             user = session.get(User, marker.user_id)
             usable = user.email_verified_at is not None and user.home_organization_id == organization.id
-        return {"organization_id": organization.id if organization else None, "instance_id": str(selection.instance_id) if selection.instance_id else None, "default_admin": public, "needs_admin": not usable, "organizations": organizations}
+        adoptable = list(session.scalars(select(User.id).join(Membership, Membership.user_id == User.id).where(
+            Membership.organization_id == organization.id,
+            Membership.role == "owner", Membership.status == "approved",
+            User.email_verified_at.is_not(None), User.home_organization_id == organization.id,
+        ))) if organization is not None and marker is None else []
+        return {"organization_id": organization.id if organization else None, "instance_id": str(selection.instance_id) if selection.instance_id else None, "default_admin": public, "needs_admin": not usable and not adoptable, "needs_adoption": bool(adoptable), "needs_owner_selection": len(adoptable) > 1, "organizations": organizations}
 
 
 def launcher_admin(settings: Settings, body: LauncherAdminInput, *, password: str | None = None, insecure_password: bool = False) -> dict:

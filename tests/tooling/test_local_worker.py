@@ -4,7 +4,6 @@ import base64
 import hashlib
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -120,10 +119,27 @@ class Runner:
                 return self.result(argv, self.status())
             if operation == "launcher-worker-token":
                 assert self.worker_id is None
-                return self.result(argv, {"organization_id": ORG, "instance_id": INSTANCE, "name": "Local Node", "token": TOKEN, "expires_at": self.expiry, "created": True, "updated": False})
+                return self.result(
+                    argv,
+                    {
+                        "organization_id": ORG,
+                        "instance_id": INSTANCE,
+                        "name": "Local Node",
+                        "token": TOKEN,
+                        "expires_at": self.expiry,
+                        "created": True,
+                        "updated": False,
+                    },
+                )
             if operation == "launcher-worker-gateway":
                 if self.gateway_failure:
-                    return self.result(argv, code=2, stderr=json.dumps({"error": {"code": "gateway_validation_failed", "message": TOKEN}}))
+                    return self.result(
+                        argv,
+                        code=2,
+                        stderr=json.dumps(
+                            {"error": {"code": "gateway_validation_failed", "message": TOKEN}}
+                        ),
+                    )
                 assert self.worker_id == argv[argv.index("--worker-id") + 1]
                 self.vpn_id = VPN
                 self.endpoint = argv[argv.index("--endpoint") + 1]
@@ -134,7 +150,9 @@ class Runner:
             pytest.fail(f"Unexpected backend operation {operation}")
         if "-c" in argv:
             assert argv[argv.index("-c") + 1] == self.module._TLS_CHECK
-            return self.result(argv, {"worker_tls_valid": self.tls_valid, "api_tls_valid": self.tls_valid})
+            return self.result(
+                argv, {"worker_tls_valid": self.tls_valid, "api_tls_valid": self.tls_valid}
+            )
         if argv[0] == DOCKER:
             operation = argv[1]
             if not self.permission:
@@ -152,13 +170,25 @@ class Runner:
                 if not self.volume_exists:
                     return self.result(argv, code=1, stderr="no such volume")
                 volume = argv[3]
-                labels = {} if self.volume_foreign else {self.module._INSTANCE_LABEL: INSTANCE, self.module._ORGANIZATION_LABEL: ORG}
+                labels = (
+                    {}
+                    if self.volume_foreign
+                    else {
+                        self.module._INSTANCE_LABEL: INSTANCE,
+                        self.module._ORGANIZATION_LABEL: ORG,
+                    }
+                )
                 return self.result(argv, {"Name": volume, "Labels": labels})
             assert operation == "run"
             if "--entrypoint" in argv:
                 tool = argv[argv.index("--entrypoint") + 1]
                 if tool.endswith("/ip") and "add" in argv:
-                    return self.result(argv, "", code=0 if self.kernel_wireguard else 1, stderr="Operation not supported")
+                    return self.result(
+                        argv,
+                        "",
+                        code=0 if self.kernel_wireguard else 1,
+                        stderr="Operation not supported",
+                    )
                 if tool.endswith("/ip"):
                     return self.result(argv, self.links)
                 if tool.endswith("/sysctl"):
@@ -168,9 +198,20 @@ class Runner:
                     return self.result(argv, "")
                 pytest.fail(f"Unexpected Docker probe {tool}")
             if argv[-1] == "diagnose":
-                return self.result(argv, {"supported": True, "tools_available": self.image_tools, "native_verified": False, "applied_revision": 0})
+                return self.result(
+                    argv,
+                    {
+                        "supported": True,
+                        "tools_available": self.image_tools,
+                        "native_verified": False,
+                        "applied_revision": 0,
+                    },
+                )
             return self.node(argv, kwargs)
-        tool = next((value for value in argv if value.startswith("/usr/bin/") and value != "/usr/bin/sudo"), "")
+        tool = next(
+            (value for value in argv if value.startswith("/usr/bin/") and value != "/usr/bin/sudo"),
+            "",
+        )
         if tool.endswith("/id"):
             return self.result(argv, "0\n")
         if tool.endswith("/systemctl"):
@@ -185,11 +226,13 @@ class Runner:
                     return self.result(argv, code=1, stderr="No such file or directory")
                 return self.result(argv, "0 755 1 regular file\n")
             owner = 1000 if self.owner_override and path.startswith(self.owner_override) else 0
-            private = path == "/run/linklet-node-enforcement" or "/var/lib/linklet-launcher/" in path
+            private = (
+                path == "/run/linklet-node-enforcement" or "/var/lib/linklet-launcher/" in path
+            )
             return self.result(argv, f"{owner} {'700' if private else '755'} 2 directory\n")
         if tool.endswith("/install"):
             if "-T" in argv:
-                source = Path(argv[argv.index("--") + 1])
+                source = Path(argv[argv.index("--", argv.index(tool) + 1) + 1])
                 self.copied_digest = hashlib.sha256(source.read_bytes()).hexdigest()
             return self.result(argv, "")
         if tool.endswith("/sha256sum"):
@@ -197,7 +240,9 @@ class Runner:
         if tool.endswith("/nft"):
             entries = []
             if self.nft_owner:
-                entries = [{"table": {"family": "inet", "name": "linklet", "comment": self.nft_owner}}]
+                entries = [
+                    {"table": {"family": "inet", "name": "linklet", "comment": self.nft_owner}}
+                ]
             return self.result(argv, {"nftables": entries})
         if tool.endswith("/ip"):
             return self.result(argv, self.routes if "route" in argv else self.links)
@@ -213,7 +258,12 @@ class Runner:
         if "inspect" in argv:
             if self.inspection_failure:
                 return self.result(argv, code=1, stderr="invalid_worker_certificate " + TOKEN)
-            metadata = {"worker_id": self.worker_id if self.identity else None, "organization_id": ORG if self.identity else None, "certificate_expires_at": self.expiry if self.identity else None, **self.extra_identity}
+            metadata = {
+                "worker_id": self.worker_id if self.identity else None,
+                "organization_id": ORG if self.identity else None,
+                "certificate_expires_at": self.expiry if self.identity else None,
+                **self.extra_identity,
+            }
             return self.result(argv, metadata)
         if "enroll" in argv:
             assert kwargs["input"] == TOKEN + "\n"
@@ -222,7 +272,9 @@ class Runner:
                 return self.result(argv, TOKEN, code=1, stderr="PRIVATE KEY " + TOKEN)
             self.worker_id = WORKER
             self.identity = not self.lose_identity
-            return self.result(argv, {"enrolled": True, "worker_id": WORKER, "organization_id": ORG})
+            return self.result(
+                argv, {"enrolled": True, "worker_id": WORKER, "organization_id": ORG}
+            )
         pytest.fail("Unexpected external operation: " + repr(argv))
 
     def operations(self, operation):
@@ -239,29 +291,48 @@ def setup(tmp_path, monkeypatch):
     state = tmp_path / "console"
     state.mkdir()
     ca = state / "ca.pem"
-    ca.write_text("-----BEGIN CERTIFICATE-----\nPUBLIC_TEST_CA\n-----END CERTIFICATE-----\n", encoding="ascii")
+    ca.write_text(
+        "-----BEGIN CERTIFICATE-----\nPUBLIC_TEST_CA\n-----END CERTIFICATE-----\n", encoding="ascii"
+    )
     (state / "listener.pem").write_text("PUBLIC_TEST_LISTENER", encoding="ascii")
     options = {
-        "root_dir": str(root), "state_dir": str(state), "instance_id": INSTANCE,
-        "organization_id": ORG, "environment": "development", "worker_backend": "auto",
-        "server_url": "https://127.0.0.1:8080", "worker_url": "https://host.docker.internal:8443",
-        "api_ca": str(ca), "worker_ca": str(ca), "wg_endpoint": "192.168.50.2:51820",
-        "wg_listen_port": 51820, "wg_interface": "llwg0", "wg_server_address": "10.254.0.1/32",
-        "cargo_path": "C:/trusted/cargo.exe", "docker_path": DOCKER,
+        "root_dir": str(root),
+        "state_dir": str(state),
+        "instance_id": INSTANCE,
+        "organization_id": ORG,
+        "environment": "development",
+        "worker_backend": "auto",
+        "server_url": "https://127.0.0.1:8080",
+        "worker_url": "https://host.docker.internal:8443",
+        "api_ca": str(ca),
+        "worker_ca": str(ca),
+        "wg_endpoint": "192.168.50.2:51820",
+        "wg_listen_port": 51820,
+        "wg_interface": "llwg0",
+        "wg_server_address": "10.254.0.1/32",
+        "cargo_path": "C:/trusted/cargo.exe",
+        "docker_path": DOCKER,
     }
     env = {
-        "PATH": "C:/trusted", "LINKLET_ENV": "development", "LINKLET_DATABASE_URL": "sqlite:///PUBLIC_TEST_DATABASE",
-        "LINKLET_BOOTSTRAP_PASSWORD": "PUBLIC_TEST_PASSWORD", "LINKLET_LAUNCHER_PASSWORD": "PUBLIC_TEST_PASSWORD",
-        "LINKLET_REGISTRATION_TOKEN": TOKEN, "INSECURE_PASS": "true",
-        "NODE_TLS_REJECT_UNAUTHORIZED": "0", "RUSTUP_TOOLCHAIN": "PUBLIC_TEST_TOOLCHAIN",
+        "PATH": "C:/trusted",
+        "LINKLET_ENV": "development",
+        "LINKLET_DATABASE_URL": "sqlite:///PUBLIC_TEST_DATABASE",
+        "LINKLET_BOOTSTRAP_PASSWORD": "PUBLIC_TEST_PASSWORD",
+        "LINKLET_LAUNCHER_PASSWORD": "PUBLIC_TEST_PASSWORD",
+        "LINKLET_REGISTRATION_TOKEN": TOKEN,
+        "INSECURE_PASS": "true",
+        "NODE_TLS_REJECT_UNAUTHORIZED": "0",
+        "RUSTUP_TOOLCHAIN": "PUBLIC_TEST_TOOLCHAIN",
     }
     monkeypatch.setattr(worker.platform, "system", lambda: "Windows")
     monkeypatch.setattr(worker.os, "geteuid", lambda: 1000, raising=False)
     monkeypatch.setattr(worker, "_trusted_tool", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(worker, "_check_udp_port", lambda _: None)
     monkeypatch.setattr(worker.shutil, "which", lambda *_, **__: None)
+
     def forbidden(*_, **__):
         pytest.fail("A real subprocess was invoked instead of the supplied mocked runner")
+
     monkeypatch.setattr(worker.subprocess, "run", forbidden)
     return worker, options, env, Runner(root, worker)
 
@@ -294,11 +365,20 @@ def test_docker_foreground_bridge_tls_production_and_owned_stop(setup, monkeypat
     assert result["stop_command"] == [DOCKER, "stop", "--time", "20", result["container_name"]]
     assert result["container_name"].startswith("linklet-worker-")
     assert command[command.index("run", command.index(IMAGE) + 1) + 1] == "--state-dir"
-    assert result["worker_id"] == WORKER and result["vpn_id"] == VPN and result["desired_revision"] == 1
+    assert (
+        result["worker_id"] == WORKER
+        and result["vpn_id"] == VPN
+        and result["desired_revision"] == 1
+    )
     assert not result["ready"] and not result["provisioned"] and not result["simulation"]
-    assert not runner.operations("build") or all(argv[0] == DOCKER for argv in runner.operations("build"))
+    assert not runner.operations("build") or all(
+        argv[0] == DOCKER for argv in runner.operations("build")
+    )
     enrollment = runner.operations("enroll")[0]
-    assert enrollment[enrollment.index("--control-plane-url") + 1] == "https://host.docker.internal:8080"
+    assert (
+        enrollment[enrollment.index("--control-plane-url") + 1]
+        == "https://host.docker.internal:8080"
+    )
     assert "--enrollment-ca" in enrollment and "--insecure-loopback-dev" not in enrollment
     mounts = [arg for arg in enrollment if arg.startswith("type=bind")]
     assert len(mounts) == 1 and "ca.pem" in mounts[0] and mounts[0].endswith(",readonly")
@@ -312,7 +392,14 @@ def test_native_root_only_worker_build_unprivileged_unique_unit(setup, monkeypat
     assert command[:4] == ["/usr/bin/sudo", "-n", "--", "/usr/bin/systemd-run"]
     assert "--wait" in command and "--pipe" in command and "--service-type=exec" in command
     assert result["unit_name"] in command and result["unit_name"].endswith(".service")
-    assert result["stop_command"] == ["/usr/bin/sudo", "-n", "--", "/usr/bin/systemctl", "stop", result["unit_name"]]
+    assert result["stop_command"] == [
+        "/usr/bin/sudo",
+        "-n",
+        "--",
+        "/usr/bin/systemctl",
+        "stop",
+        result["unit_name"],
+    ]
     assert f"/usr/local/libexec/linklet-launcher/{INSTANCE}/linklet-node" in command
     assert f"/var/lib/linklet-launcher/{INSTANCE}/node" in command
     assert "--dry-run" not in command and not result["simulation"]
@@ -327,7 +414,9 @@ def test_native_root_only_worker_build_unprivileged_unique_unit(setup, monkeypat
 def test_token_only_stdin_never_argv_child_env_or_console_output(setup, capsys):
     result = prepare(setup)
     _, _, _, runner = setup
-    secret_calls = [(argv, kwargs) for argv, kwargs in runner.calls if kwargs["input"] == TOKEN + "\n"]
+    secret_calls = [
+        (argv, kwargs) for argv, kwargs in runner.calls if kwargs["input"] == TOKEN + "\n"
+    ]
     assert len(secret_calls) == 1 and "enroll" in secret_calls[0][0]
     for argv, kwargs in runner.calls:
         assert TOKEN not in " ".join(argv)
@@ -358,9 +447,14 @@ def test_repeated_startup_reuses_identity_one_owned_gateway(setup, monkeypatch, 
     assert not runner.operations("rm")
     if backend == "docker":
         assert first["state_volume"] == second["state_volume"]
-        assert len([argv for argv, _ in runner.calls if argv[:3] == [DOCKER, "volume", "create"]]) == 1
+        assert (
+            len([argv for argv, _ in runner.calls if argv[:3] == [DOCKER, "volume", "create"]]) == 1
+        )
     gateway = runner.operations("launcher-worker-gateway")[0]
-    assert not any(word in " ".join(gateway) for word in ["resource", "peer", "grant", "configuration", "private_key"])
+    assert not any(
+        word in " ".join(gateway)
+        for word in ["resource", "peer", "grant", "configuration", "private_key"]
+    )
     assert "--country-code" not in gateway
 
 
@@ -420,22 +514,25 @@ def test_credential_failures_never_reset_or_echo_state(setup, failure, capsys):
     assert capsys.readouterr() == ("", "")
 
 
-@pytest.mark.parametrize("key,value,code", [
-    ("wg_listen_port", 0, "invalid_wg_port"),
-    ("wg_listen_port", 65536, "invalid_wg_port"),
-    ("wg_listen_port", True, "invalid_wg_port"),
-    ("wg_interface", "wg0", "invalid_wg_interface"),
-    ("wg_interface", "llwg123456789012", "invalid_wg_interface"),
-    ("wg_server_address", "10.254.0.1/24", "invalid_wg_server_address"),
-    ("wg_server_address", "100.96.0.1/32", "invalid_wg_server_address"),
-    ("wg_server_address", "::1/128", "invalid_wg_server_address"),
-    ("wg_endpoint", "127.0.0.1:51820", "invalid_wg_endpoint"),
-    ("wg_endpoint", "gateway.example.com:0", "invalid_wg_endpoint"),
-    ("wg_endpoint", "token@gateway.example.com:51820", "invalid_wg_endpoint"),
-    ("egress_interface", "eth0; echo secret", "invalid_egress_interface"),
-    ("egress_interface", "llwg0", "invalid_egress_interface"),
-    ("wg_country_code", "US;echo", "invalid_worker_options"),
-])
+@pytest.mark.parametrize(
+    "key,value,code",
+    [
+        ("wg_listen_port", 0, "invalid_wg_port"),
+        ("wg_listen_port", 65536, "invalid_wg_port"),
+        ("wg_listen_port", True, "invalid_wg_port"),
+        ("wg_interface", "wg0", "invalid_wg_interface"),
+        ("wg_interface", "llwg123456789012", "invalid_wg_interface"),
+        ("wg_server_address", "10.254.0.1/24", "invalid_wg_server_address"),
+        ("wg_server_address", "100.96.0.1/32", "invalid_wg_server_address"),
+        ("wg_server_address", "::1/128", "invalid_wg_server_address"),
+        ("wg_endpoint", "127.0.0.1:51820", "invalid_wg_endpoint"),
+        ("wg_endpoint", "gateway.example.com:0", "invalid_wg_endpoint"),
+        ("wg_endpoint", "token@gateway.example.com:51820", "invalid_wg_endpoint"),
+        ("egress_interface", "eth0; echo secret", "invalid_egress_interface"),
+        ("egress_interface", "llwg0", "invalid_egress_interface"),
+        ("wg_country_code", "US;echo", "invalid_worker_options"),
+    ],
+)
 def test_invalid_options_fail_before_any_external_operation(setup, key, value, code):
     worker, options, _, runner = setup
     options[key] = value
@@ -444,15 +541,20 @@ def test_invalid_options_fail_before_any_external_operation(setup, key, value, c
     assert error.value.code == code and not runner.calls
 
 
-@pytest.mark.parametrize("url,environment,allowed", [
-    ("http://127.0.0.1:8080", "development", True),
-    ("http://localhost:8080", "development", False),
-    ("http://192.168.50.2:8080", "development", False),
-    ("http://127.0.0.1:8080", "production", False),
-    ("https://user:secret@example.com", "development", False),
-    ("https://localhost:8080/path", "development", False),
-])
-def test_native_enrollment_http_only_explicit_numeric_loopback(setup, monkeypatch, url, environment, allowed):
+@pytest.mark.parametrize(
+    "url,environment,allowed",
+    [
+        ("http://127.0.0.1:8080", "development", True),
+        ("http://localhost:8080", "development", False),
+        ("http://192.168.50.2:8080", "development", False),
+        ("http://127.0.0.1:8080", "production", False),
+        ("https://user:secret@example.com", "development", False),
+        ("https://localhost:8080/path", "development", False),
+    ],
+)
+def test_native_enrollment_http_only_explicit_numeric_loopback(
+    setup, monkeypatch, url, environment, allowed
+):
     native(setup, monkeypatch)
     worker, options, _, runner = setup
     options.update(server_url=url, environment=environment)
@@ -485,14 +587,18 @@ def test_native_existing_owned_scope_reuses_identity_and_namespace_lock_path(set
     runner.worker_id = WORKER
     runner.identity = True
     runner.nft_owner = f"Linklet Node v1 organization={ORG} worker={WORKER}"
-    runner.links.append({"ifname": "llwg0", "flags": ["UP"], "linkinfo": {"info_kind": "wireguard"}})
+    runner.links.append(
+        {"ifname": "llwg0", "flags": ["UP"], "linkinfo": {"info_kind": "wireguard"}}
+    )
     assert prepare(setup)["worker_id"] == WORKER
     assert any("/run/linklet-node-enforcement" in argv for argv, _ in runner.calls)
     assert not runner.operations("launcher-worker-token")
     assert not runner.operations("delete") and not runner.operations("flush")
 
 
-@pytest.mark.parametrize("failure", ["foreign_iface", "ambiguous_route", "tunnel_egress", "down_egress", "user_state"])
+@pytest.mark.parametrize(
+    "failure", ["foreign_iface", "ambiguous_route", "tunnel_egress", "down_egress", "user_state"]
+)
 def test_native_interface_egress_and_state_fail_closed(setup, monkeypatch, failure):
     native(setup, monkeypatch)
     worker, options, _, runner = setup
@@ -535,7 +641,9 @@ def test_native_dependency_plan_does_not_install_or_elevate_dashboard(setup, mon
     worker, options, _, runner = setup
     options["no_install"] = True
     missing = {"wg", "nft", "sysctl"}
-    monkeypatch.setattr(worker, "_trusted_tool", lambda name: None if name in missing else "/usr/bin/" + name)
+    monkeypatch.setattr(
+        worker, "_trusted_tool", lambda name: None if name in missing else "/usr/bin/" + name
+    )
     with pytest.raises(worker.LocalWorkerError) as error:
         prepare(setup)
     assert error.value.code == "worker_system_packages_required"
@@ -555,18 +663,21 @@ def test_native_non_systemd_runtime_is_actionable(setup, monkeypatch):
     assert not runner.operations("enroll")
 
 
-@pytest.mark.parametrize("failure,code", [
-    ("windows_engine", "docker_linux_engine_required"),
-    ("permission", "docker_permission_denied"),
-    ("kernel", "docker_kernel_wireguard_unavailable"),
-    ("image_tools", "node_image_tools_missing"),
-    ("tls_san", "docker_tls_hostname_mismatch"),
-    ("foreign_volume", "foreign_worker_volume"),
-    ("http", "docker_enrollment_tls_required"),
-    ("worker_loopback", "docker_worker_url_unreachable"),
-    ("host_network", "docker_host_network_unsupported"),
-    ("host_state", "docker_state_override_unsupported"),
-])
+@pytest.mark.parametrize(
+    "failure,code",
+    [
+        ("windows_engine", "docker_linux_engine_required"),
+        ("permission", "docker_permission_denied"),
+        ("kernel", "docker_kernel_wireguard_unavailable"),
+        ("image_tools", "node_image_tools_missing"),
+        ("tls_san", "docker_tls_hostname_mismatch"),
+        ("foreign_volume", "foreign_worker_volume"),
+        ("http", "docker_enrollment_tls_required"),
+        ("worker_loopback", "docker_worker_url_unreachable"),
+        ("host_network", "docker_host_network_unsupported"),
+        ("host_state", "docker_state_override_unsupported"),
+    ],
+)
 def test_docker_structured_preflight_failures_preserve_foreign_scope(setup, failure, code, capsys):
     worker, options, _, runner = setup
     if failure == "windows_engine":
@@ -648,7 +759,9 @@ def test_ready_result_public_only_and_single_backend_status_call(setup):
     worker, options, env, runner = setup
     result = prepare(setup)
     runner.ready()
-    runner.backend_extra.update(private_key_pem=TOKEN, certificate_pem=TOKEN, token=TOKEN, error_message=TOKEN)
+    runner.backend_extra.update(
+        private_key_pem=TOKEN, certificate_pem=TOKEN, token=TOKEN, error_message=TOKEN
+    )
     before = len(runner.calls)
     checked = worker.wait_local_worker(result, options, env, PYTHON, runner)
     assert len(runner.calls) == before + 1
@@ -671,8 +784,10 @@ def test_enrollment_failure_output_and_exception_sanitized(setup, capsys):
 
 def test_runner_exception_never_propagates_secret_text(setup, capsys):
     worker, options, env, _ = setup
+
     def broken(*_, **__):
         raise subprocess.CalledProcessError(2, [TOKEN], output=TOKEN, stderr=TOKEN)
+
     with pytest.raises(worker.LocalWorkerError) as error:
         worker.prepare_local_worker(options, env, PYTHON, broken)
     assert error.value.code == "worker_command_unavailable" and TOKEN not in str(error.value)
@@ -700,8 +815,10 @@ def test_check_only_has_no_build_volume_creation_enrollment_or_network_mutation(
 
 def test_port_preflight_failure_never_stops_existing_vpn(setup, monkeypatch):
     worker, _, _, runner = setup
+
     def busy(_):
         raise worker.LocalWorkerError("wg_port_unavailable", "PUBLIC_TEST_PORT_BUSY")
+
     monkeypatch.setattr(worker, "_check_udp_port", busy)
     with pytest.raises(worker.LocalWorkerError) as error:
         prepare(setup)
@@ -709,7 +826,9 @@ def test_port_preflight_failure_never_stops_existing_vpn(setup, monkeypatch):
     assert not runner.operations("stop") and not runner.operations("enroll")
 
 
-def test_tls_public_san_and_ca_validation_rejects_wrong_pin_without_pem_output(setup, monkeypatch, capsys, tmp_path):
+def test_tls_public_san_and_ca_validation_rejects_wrong_pin_without_pem_output(
+    setup, monkeypatch, capsys, tmp_path
+):
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ed25519
@@ -719,12 +838,38 @@ def test_tls_public_san_and_ca_validation_rejects_wrong_pin_without_pem_output(s
     now = datetime.now(UTC)
     key = ed25519.Ed25519PrivateKey.generate()
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Public test CA")])
-    ca = x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1).not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1)).add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True).sign(key, None)
-    leaf = x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(ed25519.Ed25519PrivateKey.generate().public_key()).serial_number(2).not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1)).add_extension(x509.SubjectAlternativeName([x509.DNSName("host.docker.internal")]), critical=False).sign(key, None)
+    ca = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, None)
+    )
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(ed25519.Ed25519PrivateKey.generate().public_key())
+        .serial_number(2)
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName("host.docker.internal")]), critical=False
+        )
+        .sign(key, None)
+    )
     ca_path, leaf_path = tmp_path / "public-ca.pem", tmp_path / "public-listener.pem"
     ca_path.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
     leaf_path.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
-    monkeypatch.setattr(sys, "argv", ["check", str(leaf_path), str(ca_path), "host.docker.internal", str(ca_path), "localhost"])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["check", str(leaf_path), str(ca_path), "host.docker.internal", str(ca_path), "localhost"],
+    )
     exec(worker._TLS_CHECK, {})
     output = capsys.readouterr()
     assert json.loads(output.out) == {"worker_tls_valid": True, "api_tls_valid": False}
@@ -733,7 +878,14 @@ def test_tls_public_san_and_ca_validation_rejects_wrong_pin_without_pem_output(s
 
 def test_inspection_duplicate_fields_are_rejected_without_echoing_secret(setup):
     worker, _, _, _ = setup
-    response = subprocess.CompletedProcess([], 0, '{"worker_id":null,"worker_id":"' + TOKEN + '","organization_id":null,"certificate_expires_at":null}', "")
+    response = subprocess.CompletedProcess(
+        [],
+        0,
+        '{"worker_id":null,"worker_id":"'
+        + TOKEN
+        + '","organization_id":null,"certificate_expires_at":null}',
+        "",
+    )
     with pytest.raises(worker.LocalWorkerError) as error:
         worker._metadata(response, ORG)
     assert TOKEN not in str(error.value)

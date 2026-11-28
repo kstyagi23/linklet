@@ -344,9 +344,7 @@ fn cli_inspect_missing_managed_credentials_never_treats_inventory_as_fresh_enrol
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
         assert!(String::from_utf8_lossy(&output.stderr).contains("invalid_restart_state"));
-        assert!(
-            !String::from_utf8_lossy(&output.stderr).contains("PUBLIC_TEST_MANAGED_STATE")
-        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("PUBLIC_TEST_MANAGED_STATE"));
         assert!(!path.join("identity.json").exists());
         assert_eq!(std::fs::read(path.join(name)).unwrap(), original);
     }
