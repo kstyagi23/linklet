@@ -28,7 +28,9 @@ MAX_TRAFFIC_PEERS = 16
 MAX_ACTIVITY_DEVICES = 200
 MAX_ACTIVITY_PLANS = 400
 MAX_ACTIVITY_VPNS = 512
-UTC_RFC3339 = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|\+00:00)$"
+UTC_RFC3339 = (
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|\+00:00)$"
+)
 DIAGNOSTIC_CODES = {
     "apply_failed",
     "permission_denied",
@@ -94,11 +96,7 @@ DIAGNOSTIC_CODES = {
 def utc_datetime(value):
     if isinstance(value, str) and len(value) <= 35 and re.fullmatch(UTC_RFC3339, value):
         value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if (
-        not isinstance(value, datetime)
-        or value.utcoffset() != timedelta(0)
-        or value.year < 1970
-    ):
+    if not isinstance(value, datetime) or value.utcoffset() != timedelta(0) or value.year < 1970:
         raise ValueError("A UTC RFC3339 timestamp at or after the Unix epoch is required")
     return value
 
@@ -712,13 +710,11 @@ class TrafficSample(Strict):
 
     def recent_at(self, now: float) -> bool:
         latest = datetime.fromtimestamp(now + TRAFFIC_CLOCK_SKEW_SECONDS, UTC)
-        return (
-            datetime.fromtimestamp(now - TRAFFIC_MAX_AGE_SECONDS, UTC) <= self.sampled_at <= latest
-            and all(
-                peer.last_handshake_at is None
-                or peer.last_handshake_at <= latest
-                for peer in self.peers
-            )
+        return datetime.fromtimestamp(
+            now - TRAFFIC_MAX_AGE_SECONDS, UTC
+        ) <= self.sampled_at <= latest and all(
+            peer.last_handshake_at is None or peer.last_handshake_at <= latest
+            for peer in self.peers
         )
 
 
@@ -729,7 +725,8 @@ class TrafficSampleWithReceivedAt(TrafficSample):
         return (
             super().recent_at(now)
             and datetime.fromtimestamp(now - TRAFFIC_MAX_AGE_SECONDS, UTC)
-            <= self.received_at <= datetime.fromtimestamp(now, UTC)
+            <= self.received_at
+            <= datetime.fromtimestamp(now, UTC)
             and self.sampled_at <= self.received_at + timedelta(seconds=TRAFFIC_CLOCK_SKEW_SECONDS)
         )
 
@@ -760,7 +757,6 @@ class ClientHeartbeat(Strict):
         if value is not None and value.tzinfo is None:
             raise ValueError("An explicit UTC offset is required")
         return value
-
 
     @model_validator(mode="after")
     def traffic_plan(self):

@@ -77,13 +77,27 @@ def test_network_activity_and_traffic_contract_are_bounded_allowlists(env):
     assert models["TrafficSample"]["properties"]["peers"]["maxItems"] == 16
     assert models["TrafficSample"]["properties"]["sample_tick_ms"]["maximum"] == 9007199254740991
     for name in (
-        "NetworkActivity", "NetworkActivityDevice", "NetworkActivityVPN", "NetworkActivityPlan",
-        "TrafficSample", "TrafficSampleWithReceivedAt", "TrafficPeerSample",
+        "NetworkActivity",
+        "NetworkActivityDevice",
+        "NetworkActivityVPN",
+        "NetworkActivityPlan",
+        "TrafficSample",
+        "TrafficSampleWithReceivedAt",
+        "TrafficPeerSample",
     ):
         assert models[name]["additionalProperties"] is False
         assert not set(models[name]["properties"]) & {
-            "public_key", "server_public_key", "endpoint", "candidate", "local_subnets",
-            "worker_requirements", "raw_plan", "signature", "token", "snapshots", "resources",
+            "public_key",
+            "server_public_key",
+            "endpoint",
+            "candidate",
+            "local_subnets",
+            "worker_requirements",
+            "raw_plan",
+            "signature",
+            "token",
+            "snapshots",
+            "resources",
         }
     assert models["TrafficPeerSample"]["properties"]["rx_bytes"]["type"] == "string"
     assert models["TrafficPeerSample"]["properties"]["tx_bytes"]["type"] == "string"

@@ -33,7 +33,9 @@ def utc(value):
     return datetime.fromtimestamp(value, UTC).isoformat().replace("+00:00", "Z")
 
 
-def add_plan(session, device, vpns, configurations, *, revision=1, status="ready", safe=True, previous=None):
+def add_plan(
+    session, device, vpns, configurations, *, revision=1, status="ready", safe=True, previous=None
+):
     plan = ConnectionPlan(
         organization_id=device.organization_id,
         device_id=device.id,
@@ -56,7 +58,9 @@ def add_plan(session, device, vpns, configurations, *, revision=1, status="ready
                     "endpoint": vpn.endpoint,
                     "server_public_key": "RAW_GATEWAY_KEY_MUST_NOT_LEAK",
                     "routes": ["10.77.0.0/16"],
-                    "resources": [{"destination": "10.77.0.0/16", "protocol": "tcp", "port_from": 443}],
+                    "resources": [
+                        {"destination": "10.77.0.0/16", "protocol": "tcp", "port_from": 443}
+                    ],
                 }
                 for vpn in vpns
             ],
@@ -86,7 +90,11 @@ def seed_activity(env, *, user=None, gateways=1, revision=1):
         )
         session.add(device)
         session.flush()
-        offset = session.scalar(select(func.count()).select_from(VPN).where(VPN.organization_id == user["organization_id"]))
+        offset = session.scalar(
+            select(func.count())
+            .select_from(VPN)
+            .where(VPN.organization_id == user["organization_id"])
+        )
         vpns, configurations = [], []
         for index in range(gateways):
             vpn = VPN(
@@ -110,7 +118,13 @@ def seed_activity(env, *, user=None, gateways=1, revision=1):
             vpns.append(vpn)
             configurations.append(configuration)
         plan = add_plan(session, device, vpns, configurations, revision=revision)
-    return {"device": device, "plan": plan, "worker": worker, "vpns": vpns, "configurations": configurations}
+    return {
+        "device": device,
+        "plan": plan,
+        "worker": worker,
+        "vpns": vpns,
+        "configurations": configurations,
+    }
 
 
 def traffic_for(activity, *, now=None, tick=1000, epoch=None):
@@ -152,7 +166,12 @@ def database_state(env):
         return {
             table.name: hashlib.sha256(
                 json.dumps(
-                    [dict(row) for row in connection.execute(select(table).order_by(table.c.id)).mappings()],
+                    [
+                        dict(row)
+                        for row in connection.execute(
+                            select(table).order_by(*table.primary_key.columns)
+                        ).mappings()
+                    ],
                     sort_keys=True,
                 ).encode()
             ).hexdigest()
@@ -168,7 +187,8 @@ def test_heartbeat_persists_exact_latest_decimal_observation_without_authorizing
     with env.runtime.db.sessions() as session:
         old_lock = session.get(Organization, env.owner["organization_id"]).lock_version
     assert env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic)) == {
-        "accepted": True, "reachability": "unchecked"
+        "accepted": True,
+        "reachability": "unchecked",
     }
     observed = stored_sample(env, activity)
     assert set(observed) == set(traffic) | {"received_at"}
@@ -212,39 +232,74 @@ def test_counter_epoch_and_ticks_do_not_invent_rates_or_refresh_replays(env, mon
     env.request("POST", "/heartbeats", body=heartbeat_for(activity, reset))
     assert stored_sample(env, activity)["counter_epoch"] == reset["counter_epoch"]
     assert stored_sample(env, activity)["peers"][0]["rx_bytes"] == "1"
-    assert "rate" not in json.dumps(env.request("GET", "/admin/network-activity"))
+    graph = env.request("GET", "/admin/network-activity")
+    assert "rates" not in graph and "rx_bytes_per_second" not in graph["devices"][0]["traffic"]
 
 
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("schema_version", 2), ("schema_version", True), ("schema_version", "1"), ("schema_version", 1.0),
-        ("counter_epoch", "not-a-lifetime-uuid"), ("counter_epoch", "x" * 200), ("counter_epoch", 1),
-        ("sample_tick_ms", -1), ("sample_tick_ms", 9007199254740992),
-        ("sample_tick_ms", True), ("sample_tick_ms", 1.0), ("sample_tick_ms", "1"),
-        ("sampled_at", "2026-11-28T09:00:00"), ("sampled_at", "2026-11-28T10:00:00+01:00"),
-        ("sampled_at", "2026-11-28 09:00:00Z"), ("sampled_at", "2026-11-28T09:00:00.1234567890Z"),
-        ("sampled_at", "1969-12-31T23:59:59Z"), ("sampled_at", 1795856400),
+        ("schema_version", 2),
+        ("schema_version", True),
+        ("schema_version", "1"),
+        ("schema_version", 1.0),
+        ("counter_epoch", "not-a-lifetime-uuid"),
+        ("counter_epoch", "x" * 200),
+        ("counter_epoch", 1),
+        ("sample_tick_ms", -1),
+        ("sample_tick_ms", 9007199254740992),
+        ("sample_tick_ms", True),
+        ("sample_tick_ms", 1.0),
+        ("sample_tick_ms", "1"),
+        ("sampled_at", "2026-11-28T09:00:00"),
+        ("sampled_at", "2026-11-28T10:00:00+01:00"),
+        ("sampled_at", "2026-11-28 09:00:00Z"),
+        ("sampled_at", "2026-11-28T09:00:00.1234567890Z"),
+        ("sampled_at", "1969-12-31T23:59:59Z"),
+        ("sampled_at", 1795856400),
     ],
 )
 def test_traffic_schema_strict_scalar_bounds(field, value):
     base = {
-        "schema_version": 1, "plan_id": str(uuid4()), "counter_epoch": str(uuid4()),
-        "sampled_at": "2026-11-28T09:00:00Z", "sample_tick_ms": 0, "peers": [],
+        "schema_version": 1,
+        "plan_id": str(uuid4()),
+        "counter_epoch": str(uuid4()),
+        "sampled_at": "2026-11-28T09:00:00Z",
+        "sample_tick_ms": 0,
+        "peers": [],
     }
     with pytest.raises(ValidationError):
         TrafficSample.model_validate({**base, field: value})
 
 
-@pytest.mark.parametrize("value", [
-    "00", "01", "+1", "-1", "1.0", "1e4", " 1", "1\n", "18446744073709551616",
-    "999999999999999999999", 123, True, None,
-])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "00",
+        "01",
+        "+1",
+        "-1",
+        "1.0",
+        "1e4",
+        " 1",
+        "1\n",
+        "18446744073709551616",
+        "999999999999999999999",
+        123,
+        True,
+        None,
+    ],
+)
 def test_traffic_totals_are_exact_unsigned_u64_decimal_strings(value):
     sample = {
-        "schema_version": 1, "plan_id": str(uuid4()), "counter_epoch": str(uuid4()),
-        "sampled_at": "2026-11-28T09:00:00Z", "sample_tick_ms": 0,
-        "peers": [{"vpn_id": str(uuid4()), "last_handshake_at": None, "rx_bytes": value, "tx_bytes": "0"}],
+        "schema_version": 1,
+        "plan_id": str(uuid4()),
+        "counter_epoch": str(uuid4()),
+        "sampled_at": "2026-11-28T09:00:00Z",
+        "sample_tick_ms": 0,
+        "peers": [
+            {"vpn_id": str(uuid4()), "last_handshake_at": None, "rx_bytes": value, "tx_bytes": "0"}
+        ],
     }
     with pytest.raises(ValidationError):
         TrafficSample.model_validate(sample)
@@ -262,11 +317,27 @@ def test_heartbeat_traffic_shape_peer_cap_parent_match_and_no_attacker_persisten
         {**body, "traffic": {**traffic, "received_at": utc(time.time())}},
         {**body, "traffic": {**traffic, "PRIVATE_RAW_PLAN": "DO_NOT_ECHO_ATTACKER_PAYLOAD"}},
         {**body, "traffic": {**traffic, "peers": traffic["peers"] * 2}},
-        {**body, "traffic": {**traffic, "peers": [
-            {**traffic["peers"][0], "vpn_id": str(uuid4())} for _ in range(17)
-        ]}},
-        {**body, "traffic": {**traffic, "peers": [{**traffic["peers"][0], "endpoint": "DO_NOT_ECHO_ATTACKER_PAYLOAD"}]}},
-        {**body, "traffic": {**traffic, "peers": [{**traffic["peers"][0], "last_handshake_at": utc(time.time() + 60)}]}},
+        {
+            **body,
+            "traffic": {
+                **traffic,
+                "peers": [{**traffic["peers"][0], "vpn_id": str(uuid4())} for _ in range(17)],
+            },
+        },
+        {
+            **body,
+            "traffic": {
+                **traffic,
+                "peers": [{**traffic["peers"][0], "endpoint": "DO_NOT_ECHO_ATTACKER_PAYLOAD"}],
+            },
+        },
+        {
+            **body,
+            "traffic": {
+                **traffic,
+                "peers": [{**traffic["peers"][0], "last_handshake_at": utc(time.time() + 60)}],
+            },
+        },
     ]
     for invalid in cases:
         before = database_state(env)
@@ -276,9 +347,13 @@ def test_heartbeat_traffic_shape_peer_cap_parent_match_and_no_attacker_persisten
         assert "PRIVATE_RAW_PLAN" not in json.dumps(result)
         assert stored_sample(env, activity) == original
         assert database_state(env) == before
-    valid = {**traffic, "peers": [
-        {**traffic["peers"][0], "vpn_id": str(uuid4()), "last_handshake_at": None} for _ in range(16)
-    ]}
+    valid = {
+        **traffic,
+        "peers": [
+            {**traffic["peers"][0], "vpn_id": str(uuid4()), "last_handshake_at": None}
+            for _ in range(16)
+        ],
+    }
     assert len(TrafficSample.model_validate(valid).peers) == 16
 
 
@@ -293,7 +368,9 @@ def test_sample_and_handshake_clock_bounds_are_enforced_without_writes(env, monk
     for offset in (-30.001, 5.001):
         sample = traffic_for(activity, now=now + offset)
         before = database_state(env)
-        result = env.request("POST", "/heartbeats", body=heartbeat_for(activity, sample), expected=422)
+        result = env.request(
+            "POST", "/heartbeats", body=heartbeat_for(activity, sample), expected=422
+        )
         assert result["error"]["code"] == "invalid_traffic_sample"
         assert database_state(env) == before
     sample = traffic_for(activity, now=now + 4)
@@ -307,34 +384,62 @@ def test_omission_legacy_aggregate_fields_and_simulation_remain_null_measurement
     activity = seed_activity(env)
     for state in ("simulation", "disconnected", "authorization_expired"):
         env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity)))
-        env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity), state=state))
+        env.request(
+            "POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity), state=state)
+        )
         assert stored_sample(env, activity) is None
         graph = env.request("GET", "/admin/network-activity")
         assert graph["devices"][0]["traffic"] is None
         assert graph["devices"][0]["reported_state"] == state
     for absent in ({}, {"traffic": None}):
         env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity)))
-        env.request("POST", "/heartbeats", body={
-            "device_id": activity["device"].id, "plan_id": activity["plan"].id, "state": "connected",
-            "last_handshake_at": utc(time.time()), "bytes_sent": 123, "bytes_received": 456, **absent,
-        })
+        env.request(
+            "POST",
+            "/heartbeats",
+            body={
+                "device_id": activity["device"].id,
+                "plan_id": activity["plan"].id,
+                "state": "connected",
+                "last_handshake_at": utc(time.time()),
+                "bytes_sent": 123,
+                "bytes_received": 456,
+                **absent,
+            },
+        )
         assert stored_sample(env, activity) is None
         assert env.request("GET", "/admin/network-activity")["devices"][0]["traffic"] is None
-    env.request("POST", "/heartbeats", body=heartbeat_for(activity, {**traffic_for(activity), "peers": []}))
+    env.request(
+        "POST", "/heartbeats", body=heartbeat_for(activity, {**traffic_for(activity), "peers": []})
+    )
     assert stored_sample(env, activity)["peers"] == []
 
 
 def test_expired_unsafe_and_nonready_plan_reports_are_ignored_not_renewed(env):
     activity = seed_activity(env)
     for invalid in (
-        {"lease_until": time.time() - 1}, {"grant_deadline": time.time() - 1}, {"is_safe": False},
-        *({"status": status} for status in (
-            "provisioning", "rollback_pending", "revocation_pending", "superseded", "failed", "disconnecting"
-        )),
+        {"lease_until": time.time() - 1},
+        {"grant_deadline": time.time() - 1},
+        {"is_safe": False},
+        *(
+            {"status": status}
+            for status in (
+                "provisioning",
+                "rollback_pending",
+                "revocation_pending",
+                "superseded",
+                "failed",
+                "disconnecting",
+            )
+        ),
     ):
         with env.runtime.db.sessions.begin() as session:
             plan = session.get(ConnectionPlan, activity["plan"].id)
-            plan.status, plan.is_safe, plan.lease_until, plan.grant_deadline = "ready", True, time.time() + 120, None
+            plan.status, plan.is_safe, plan.lease_until, plan.grant_deadline = (
+                "ready",
+                True,
+                time.time() + 120,
+                None,
+            )
         env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity)))
         assert stored_sample(env, activity) is not None
         with env.runtime.db.sessions.begin() as session:
@@ -344,7 +449,10 @@ def test_expired_unsafe_and_nonready_plan_reports_are_ignored_not_renewed(env):
         before = database_state(env)
         env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity)))
         after = database_state(env)
-        assert {name for name in before if before[name] != after[name]} <= {"devices", "organizations"}
+        assert {name for name in before if before[name] != after[name]} <= {
+            "devices",
+            "organizations",
+        }
         assert stored_sample(env, activity) is None
         assert env.request("GET", "/admin/network-activity")["devices"][0]["traffic"] is None
 
@@ -360,25 +468,51 @@ def test_traffic_rejects_foreign_devices_plans_and_json_gateway_ids_generically(
     cases = [
         (heartbeat_for(foreign, traffic_for(foreign)), None),
         (heartbeat_for(own, traffic), member["headers"]),
-        ({**heartbeat_for(own, traffic), "plan_id": foreign["plan"].id,
-          "traffic": {**traffic, "plan_id": foreign["plan"].id}}, None),
-        ({**heartbeat_for(own, traffic), "plan_id": sibling["plan"].id,
-          "traffic": {**traffic, "plan_id": sibling["plan"].id}}, None),
+        (
+            {
+                **heartbeat_for(own, traffic),
+                "plan_id": foreign["plan"].id,
+                "traffic": {**traffic, "plan_id": foreign["plan"].id},
+            },
+            None,
+        ),
+        (
+            {
+                **heartbeat_for(own, traffic),
+                "plan_id": sibling["plan"].id,
+                "traffic": {**traffic, "plan_id": sibling["plan"].id},
+            },
+            None,
+        ),
     ]
     for vpn_id in (foreign["vpns"][0].id, sibling["vpns"][0].id, str(uuid4())):
-        cases.append((heartbeat_for(own, {**traffic, "peers": [{**traffic["peers"][0], "vpn_id": vpn_id}]}), None))
+        cases.append(
+            (
+                heartbeat_for(
+                    own, {**traffic, "peers": [{**traffic["peers"][0], "vpn_id": vpn_id}]}
+                ),
+                None,
+            )
+        )
     for body, headers in cases:
         before = database_state(env)
         error = env.request("POST", "/heartbeats", body=body, headers=headers, expected=404)
         assert set(error["error"]) == {"code", "message"}
-        assert not any(item in json.dumps(error) for item in (foreign["plan"].id, foreign["vpns"][0].id, sibling["device"].id))
+        assert not any(
+            item in json.dumps(error)
+            for item in (foreign["plan"].id, foreign["vpns"][0].id, sibling["device"].id)
+        )
         assert database_state(env) == before
     with env.runtime.db.sessions.begin() as session:
         plan = session.get(ConnectionPlan, own["plan"].id)
         candidate = copy.deepcopy(plan.candidate)
-        candidate["gateways"].append({"vpn_id": foreign["vpns"][0].id, "worker_id": foreign["worker"].id})
+        candidate["gateways"].append(
+            {"vpn_id": foreign["vpns"][0].id, "worker_id": foreign["worker"].id}
+        )
         plan.candidate = candidate
-    payload = heartbeat_for(own, {**traffic, "peers": [{**traffic["peers"][0], "vpn_id": foreign["vpns"][0].id}]})
+    payload = heartbeat_for(
+        own, {**traffic, "peers": [{**traffic["peers"][0], "vpn_id": foreign["vpns"][0].id}]}
+    )
     before = database_state(env)
     env.request("POST", "/heartbeats", body=payload, expected=404)
     assert database_state(env) == before
@@ -392,12 +526,22 @@ def test_traffic_rejects_foreign_devices_plans_and_json_gateway_ids_generically(
 
 def test_heartbeat_keeps_device_and_membership_approval_boundaries(env):
     pending = env.device(approve=False)
-    env.request("POST", "/heartbeats", body={"device_id": pending["id"], "state": "connected"}, expected=403)
+    env.request(
+        "POST", "/heartbeats", body={"device_id": pending["id"], "state": "connected"}, expected=403
+    )
     env.request("PATCH", "/admin/devices/" + pending["id"], body={"status": "revoked"})
-    env.request("POST", "/heartbeats", body={"device_id": pending["id"], "state": "connected"}, expected=403)
+    env.request(
+        "POST", "/heartbeats", body={"device_id": pending["id"], "state": "connected"}, expected=403
+    )
     member = env.user(status="pending")
     activity = seed_activity(env, user=member)
-    env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity)), headers=member["headers"], expected=403)
+    env.request(
+        "POST",
+        "/heartbeats",
+        body=heartbeat_for(activity, traffic_for(activity)),
+        headers=member["headers"],
+        expected=403,
+    )
     assert stored_sample(env, activity) is None
 
 
@@ -406,19 +550,40 @@ def test_reader_roles_approval_mfa_and_session_boundaries(env):
     env.request("GET", "/admin/network-activity", headers={}, expected=401)
     for role in ("admin", "operator", "auditor", "member"):
         user = env.user(role=role, email=f"{role}@example.com")
-        env.request("GET", "/admin/network-activity", headers=user["headers"], expected=403 if role == "member" else 200)
+        env.request(
+            "GET",
+            "/admin/network-activity",
+            headers=user["headers"],
+            expected=403 if role == "member" else 200,
+        )
         if role == "auditor":
-            env.request("POST", "/admin/groups", body={"name": "Forbidden"}, headers=user["headers"], expected=403)
+            env.request(
+                "POST",
+                "/admin/groups",
+                body={"name": "Forbidden"},
+                headers=user["headers"],
+                expected=403,
+            )
     pending = env.user(role="auditor", email="pending@example.com", status="pending")
     env.request("GET", "/admin/network-activity", headers=pending["headers"], expected=403)
     env.runtime.settings.require_admin_mfa = True
-    assert env.request("GET", "/admin/network-activity", expected=403)["error"]["code"] == "mfa_setup_required"
+    assert (
+        env.request("GET", "/admin/network-activity", expected=403)["error"]["code"]
+        == "mfa_setup_required"
+    )
     env.runtime.settings.require_admin_mfa = False
     with env.runtime.db.sessions.begin() as session:
-        session.get(User, env.owner["user_id"]).totp_seed = env.runtime.keys.seal("JBSWY3DPEHPK3PXP")
-    assert env.request("GET", "/admin/network-activity", expected=403)["error"]["code"] == "mfa_required"
+        session.get(User, env.owner["user_id"]).totp_seed = env.runtime.keys.seal(
+            "JBSWY3DPEHPK3PXP"
+        )
+    assert (
+        env.request("GET", "/admin/network-activity", expected=403)["error"]["code"]
+        == "mfa_required"
+    )
     with env.runtime.db.sessions.begin() as session:
-        auth = session.scalar(select(AuthSession).where(AuthSession.user_id == env.owner["user_id"]))
+        auth = session.scalar(
+            select(AuthSession).where(AuthSession.user_id == env.owner["user_id"])
+        )
         auth.mfa_authenticated = True
     env.request("GET", "/admin/network-activity")
     with env.runtime.db.sessions.begin() as session:
@@ -430,19 +595,40 @@ def test_reader_roles_approval_mfa_and_session_boundaries(env):
     env.request("GET", "/admin/network-activity", expected=403)
     with env.runtime.db.sessions.begin() as session:
         session.get(Membership, env.owner["membership_id"]).status = "approved"
-        session.scalar(select(AuthSession).where(AuthSession.user_id == env.owner["user_id"])).access_expires_at = time.time() - 1
+        session.scalar(
+            select(AuthSession).where(AuthSession.user_id == env.owner["user_id"])
+        ).access_expires_at = time.time() - 1
     env.request("GET", "/admin/network-activity", expected=401)
 
 
-def test_projection_is_allowlisted_read_only_and_retains_prior_safe_pending_semantics(env, monkeypatch):
+def test_projection_is_allowlisted_read_only_and_retains_prior_safe_pending_semantics(
+    env, monkeypatch
+):
     activity = seed_activity(env, revision=2)
     with env.runtime.db.sessions.begin() as session:
-        add_plan(session, activity["device"], activity["vpns"], activity["configurations"], status="failed", safe=False)
-        pending = add_plan(session, activity["device"], activity["vpns"], activity["configurations"],
-                           revision=3, status="rollback_pending", safe=False, previous=activity["plan"])
+        add_plan(
+            session,
+            activity["device"],
+            activity["vpns"],
+            activity["configurations"],
+            status="failed",
+            safe=False,
+        )
+        pending = add_plan(
+            session,
+            activity["device"],
+            activity["vpns"],
+            activity["configurations"],
+            revision=3,
+            status="rollback_pending",
+            safe=False,
+            previous=activity["plan"],
+        )
     unmeasured = seed_activity(env)
     for state in ("conflict", "worker_unavailable", "degraded"):
-        env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity), state=state))
+        env.request(
+            "POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity), state=state)
+        )
         assert stored_sample(env, activity) is not None
     before = database_state(env)
 
@@ -471,16 +657,44 @@ def test_projection_is_allowlisted_read_only_and_retains_prior_safe_pending_sema
     finally:
         event.remove(env.runtime.db.engine, "before_cursor_execute", only_reads)
     assert database_state(env) == before
-    assert set(graph) == {"schema_version", "generated_at", "poll_after_seconds", "traffic_source", "reachability", "truncated", "devices", "vpns", "plans"}
+    assert set(graph) == {
+        "schema_version",
+        "generated_at",
+        "poll_after_seconds",
+        "traffic_source",
+        "reachability",
+        "truncated",
+        "devices",
+        "vpns",
+        "plans",
+    }
     assert graph["poll_after_seconds"] == 10 and graph["schema_version"] == 1
     assert datetime.fromisoformat(graph["generated_at"]).utcoffset().total_seconds() == 0
     assert not graph["truncated"]
     for device in graph["devices"]:
-        assert set(device) == {"id", "name", "platform", "status", "last_seen_at", "reported_state", "traffic"}
+        assert set(device) == {
+            "id",
+            "name",
+            "platform",
+            "status",
+            "last_seen_at",
+            "reported_state",
+            "traffic",
+        }
     for vpn in graph["vpns"]:
         assert set(vpn) == {"id", "name", "worker_id", "status", "country_code", "city"}
     for plan in graph["plans"]:
-        assert set(plan) == {"id", "device_id", "revision", "status", "is_safe", "lease_until", "selected_configurations", "vpn_ids", "previous_plan_id"}
+        assert set(plan) == {
+            "id",
+            "device_id",
+            "revision",
+            "status",
+            "is_safe",
+            "lease_until",
+            "selected_configurations",
+            "vpn_ids",
+            "previous_plan_id",
+        }
     plans = {plan["id"]: plan for plan in graph["plans"]}
     assert plans[pending.id]["status"] == "rollback_pending" and not plans[pending.id]["is_safe"]
     assert plans[pending.id]["previous_plan_id"] == activity["plan"].id
@@ -491,9 +705,24 @@ def test_projection_is_allowlisted_read_only_and_retains_prior_safe_pending_sema
     assert devices[unmeasured["device"].id]["last_seen_at"] is None
     assert devices[unmeasured["device"].id]["reported_state"] is None
     text = json.dumps(graph)
-    for secret in ("RAW_GATEWAY_KEY", "PRIVATE_ENDPOINT", "192.168.123.0", "10.77.0.0", activity["device"].public_key):
+    for secret in (
+        "RAW_GATEWAY_KEY",
+        "PRIVATE_ENDPOINT",
+        "192.168.123.0",
+        "10.77.0.0",
+        activity["device"].public_key,
+    ):
         assert secret not in text
-    for field in ("candidate", "public_key", "server_public_key", "endpoint", "local_subnets", "resources", "access_token", "snapshots"):
+    for field in (
+        "candidate",
+        "public_key",
+        "server_public_key",
+        "endpoint",
+        "local_subnets",
+        "resources",
+        "access_token",
+        "snapshots",
+    ):
         assert f'"{field}"' not in text
 
 
@@ -504,21 +733,38 @@ def test_projection_filters_tenant_json_and_same_device_sample_bindings(env):
     with env.runtime.db.sessions.begin() as session:
         plan = session.get(ConnectionPlan, own["plan"].id)
         candidate = copy.deepcopy(plan.candidate)
-        candidate["gateways"].append({"vpn_id": foreign["vpns"][0].id, "worker_id": foreign["worker"].id})
+        candidate["gateways"].append(
+            {"vpn_id": foreign["vpns"][0].id, "worker_id": foreign["worker"].id}
+        )
         plan.candidate = candidate
-        plan.selected_configurations = [own["configurations"][0].id, foreign["configurations"][0].id, "invalid-id", {"private": "payload"}]
+        plan.selected_configurations = [
+            own["configurations"][0].id,
+            foreign["configurations"][0].id,
+            "invalid-id",
+            {"private": "payload"},
+        ]
         plan.previous_plan_id = sibling["plan"].id
-        session.get(Device, own["device"].id).traffic_sample = {**traffic_for(sibling), "received_at": utc(time.time())}
+        session.get(Device, own["device"].id).traffic_sample = {
+            **traffic_for(sibling),
+            "received_at": utc(time.time()),
+        }
     graph = env.request("GET", "/admin/network-activity")
     assert {device["id"] for device in graph["devices"]} == {own["device"].id, sibling["device"].id}
     plan = next(plan for plan in graph["plans"] if plan["id"] == own["plan"].id)
     assert plan["vpn_ids"] == [own["vpns"][0].id]
     assert plan["selected_configurations"] == [own["configurations"][0].id]
     assert plan["previous_plan_id"] is None
-    assert next(device for device in graph["devices"] if device["id"] == own["device"].id)["traffic"] is None
+    assert (
+        next(device for device in graph["devices"] if device["id"] == own["device"].id)["traffic"]
+        is None
+    )
     assert foreign["vpns"][0].id not in json.dumps(graph)
     auth = env.login(tenant["email"])
-    other = env.request("GET", "/admin/network-activity", headers={"Authorization": "Bearer " + auth["access_token"]})
+    other = env.request(
+        "GET",
+        "/admin/network-activity",
+        headers={"Authorization": "Bearer " + auth["access_token"]},
+    )
     assert {device["id"] for device in other["devices"]} == {foreign["device"].id}
     assert own["plan"].id not in json.dumps(other)
 
@@ -530,8 +776,12 @@ def test_stale_expired_and_malformed_observations_are_null_without_read_cleanup(
     monkeypatch.setattr(time, "time", lambda: now)
     original = {**traffic_for(activity, now=now), "received_at": utc(now)}
     samples = [
-        None, {}, {**original, "sampled_at": utc(now - 31)}, {**original, "received_at": utc(now - 31)},
-        {**original, "received_at": utc(now + 1)}, {**original, "sampled_at": utc(now + 6)},
+        None,
+        {},
+        {**original, "sampled_at": utc(now - 31)},
+        {**original, "received_at": utc(now - 31)},
+        {**original, "received_at": utc(now + 1)},
+        {**original, "sampled_at": utc(now + 6)},
         {**original, "private_key": "DO_NOT_EXPOSE"},
         {**original, "peers": [{**original["peers"][0], "rx_bytes": "18446744073709551616"}]},
     ]
@@ -565,13 +815,25 @@ def test_stale_expired_and_malformed_observations_are_null_without_read_cleanup(
 def test_latest_request_and_latest_unexpired_safe_are_selected_independently(env):
     activity = seed_activity(env)
     with env.runtime.db.sessions.begin() as session:
-        expired = add_plan(session, activity["device"], activity["vpns"], activity["configurations"], revision=2)
+        expired = add_plan(
+            session, activity["device"], activity["vpns"], activity["configurations"], revision=2
+        )
         expired.lease_until = time.time() - 1
-        latest = add_plan(session, activity["device"], activity["vpns"], activity["configurations"],
-                          revision=3, status="provisioning", safe=False, previous=expired)
+        latest = add_plan(
+            session,
+            activity["device"],
+            activity["vpns"],
+            activity["configurations"],
+            revision=3,
+            status="provisioning",
+            safe=False,
+            previous=expired,
+        )
     graph = env.request("GET", "/admin/network-activity")
     assert {plan["id"] for plan in graph["plans"]} == {activity["plan"].id, latest.id}
-    assert next(plan for plan in graph["plans"] if plan["id"] == latest.id)["previous_plan_id"] is None
+    assert (
+        next(plan for plan in graph["plans"] if plan["id"] == latest.id)["previous_plan_id"] is None
+    )
     with env.runtime.db.sessions.begin() as session:
         session.get(ConnectionPlan, activity["plan"].id).lease_until = time.time() - 1
     graph = env.request("GET", "/admin/network-activity")
@@ -583,16 +845,40 @@ def test_projection_device_and_plan_limits_are_explicit_and_queries_are_bounded(
     activity = seed_activity(env)
     with env.runtime.db.sessions.begin() as session:
         for index in range(205):
-            device = activity["device"] if index == 0 else Device(
-                organization_id=env.owner["organization_id"], user_id=env.owner["user_id"],
-                name=f"Desktop {index}", platform="linux", public_key=wg_key(), status="approved",
+            device = (
+                activity["device"]
+                if index == 0
+                else Device(
+                    organization_id=env.owner["organization_id"],
+                    user_id=env.owner["user_id"],
+                    name=f"Desktop {index}",
+                    platform="linux",
+                    public_key=wg_key(),
+                    status="approved",
+                )
             )
             if index != 0:
                 session.add(device)
                 session.flush()
                 add_plan(session, device, activity["vpns"], activity["configurations"])
-            add_plan(session, device, activity["vpns"], activity["configurations"], revision=0, status="failed", safe=False)
-            add_plan(session, device, activity["vpns"], activity["configurations"], revision=2, status="provisioning", safe=False)
+            add_plan(
+                session,
+                device,
+                activity["vpns"],
+                activity["configurations"],
+                revision=0,
+                status="failed",
+                safe=False,
+            )
+            add_plan(
+                session,
+                device,
+                activity["vpns"],
+                activity["configurations"],
+                revision=2,
+                status="provisioning",
+                safe=False,
+            )
     for query, expected in (("", 100), ("?limit=1", 1), ("?limit=200", 200)):
         queries = []
 
@@ -608,7 +894,10 @@ def test_projection_device_and_plan_limits_are_explicit_and_queries_are_bounded(
         assert graph["truncated"]
         assert len(graph["devices"]) == expected
         assert len(graph["plans"]) == expected * 2 <= 400
-        assert all(plan["device_id"] in {device["id"] for device in graph["devices"]} for plan in graph["plans"])
+        assert all(
+            plan["device_id"] in {device["id"] for device in graph["devices"]}
+            for plan in graph["plans"]
+        )
         assert all(plan["revision"] in {1, 2} for plan in graph["plans"])
     for limit in (0, -1, 201, 1000, "2.5"):
         env.request("GET", f"/admin/network-activity?limit={limit}", expected=422)
@@ -621,36 +910,53 @@ def test_vpn_budget_is_bounded_reference_closed_and_never_projects_partial_traff
         session.delete(first_plan)
         session.flush()
         for index in range(33):
-            device = activity["device"] if index == 0 else Device(
-                organization_id=env.owner["organization_id"], user_id=env.owner["user_id"],
-                name=f"Desktop {index}", platform="linux", public_key=wg_key(), status="approved",
+            device = (
+                activity["device"]
+                if index == 0
+                else Device(
+                    organization_id=env.owner["organization_id"],
+                    user_id=env.owner["user_id"],
+                    name=f"Desktop {index}",
+                    platform="linux",
+                    public_key=wg_key(),
+                    status="approved",
+                )
             )
             if index != 0:
                 session.add(device)
                 session.flush()
-            vpns = activity["vpns"][index * 16:(index + 1) * 16]
-            configurations = activity["configurations"][index * 16:(index + 1) * 16]
+            vpns = activity["vpns"][index * 16 : (index + 1) * 16]
+            configurations = activity["configurations"][index * 16 : (index + 1) * 16]
             plan = add_plan(session, device, vpns, configurations)
             device = session.get(Device, device.id)
             device.diagnostic_state = "connected"
-            device.traffic_sample = {**traffic_for({"plan": plan, "vpns": vpns}), "received_at": utc(time.time())}
+            device.traffic_sample = {
+                **traffic_for({"plan": plan, "vpns": vpns}),
+                "received_at": utc(time.time()),
+            }
     graph = env.request("GET", "/admin/network-activity")
     assert graph["truncated"] and len(graph["vpns"]) == 512
     assert len(graph["devices"]) == len(graph["plans"]) == 33
     vpns = {vpn["id"] for vpn in graph["vpns"]}
     plans = {plan["id"]: plan for plan in graph["plans"]}
-    assert all(set(plan["vpn_ids"]) <= vpns and len(plan["vpn_ids"]) <= 16 for plan in plans.values())
+    assert all(
+        set(plan["vpn_ids"]) <= vpns and len(plan["vpn_ids"]) <= 16 for plan in plans.values()
+    )
     for device in graph["devices"]:
         sample = device["traffic"]
         if sample is not None:
-            assert {peer["vpn_id"] for peer in sample["peers"]} <= set(plans[sample["plan_id"]]["vpn_ids"])
+            assert {peer["vpn_id"] for peer in sample["peers"]} <= set(
+                plans[sample["plan_id"]]["vpn_ids"]
+            )
     assert any(device["traffic"] is None for device in graph["devices"])
 
 
 def test_key_rotation_and_revocation_clear_observations_on_existing_mutation_paths(env):
     activity = seed_activity(env)
     env.request("POST", "/heartbeats", body=heartbeat_for(activity, traffic_for(activity)))
-    env.request("POST", "/devices/" + activity["device"].id + "/rotate-key", body={"public_key": wg_key()})
+    env.request(
+        "POST", "/devices/" + activity["device"].id + "/rotate-key", body={"public_key": wg_key()}
+    )
     assert stored_sample(env, activity) is None
     second = seed_activity(env)
     env.request("POST", "/heartbeats", body=heartbeat_for(second, traffic_for(second)))
@@ -664,7 +970,9 @@ def test_device_observation_migration_preserves_existing_rows_and_backfills_null
     config = migration_config(env.runtime.settings)
     command.downgrade(config, "20261127_0004")
     with env.runtime.db.engine.connect() as connection:
-        assert "traffic_sample" not in {column["name"] for column in inspect(connection).get_columns("devices")}
+        assert "traffic_sample" not in {
+            column["name"] for column in inspect(connection).get_columns("devices")
+        }
     with pytest.raises(ValueError, match="migrations"):
         env.runtime.db.require_current_schema()
     migrate(env.runtime.settings)

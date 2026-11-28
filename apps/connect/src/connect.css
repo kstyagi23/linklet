@@ -27,12 +27,22 @@
 .connection-danger .connection-signal, .connection-unavailable .connection-signal { background: #a0736c; }
 .connection-heading h1 { font-size: 32px; line-height: 1.12; letter-spacing: -1.1px; margin: 0 0 10px; font-weight: 380; overflow-wrap: anywhere; }
 .connection-heading p { font-size: 12px; line-height: 1.6; color: var(--muted); margin: 0; }
-.connection-illustration { margin: 8px 0 0; }
-.connection-illustration .connect-mesh { width: 100%; height: 144px; }
-.connect-mesh path, .connect-mesh ellipse { vector-effect: non-scaling-stroke; }
-.connection-illustration figcaption { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 5px 10px; padding-top: 8px; border-top: 1px dashed var(--line); color: var(--muted); font-size: 12px; line-height: 1.4; }
-.connection-illustration figcaption > span:last-child { color: #876661; }
-.connection-panel-onboarding .connect-mesh { height: 92px; }
+.connect-live-flow { margin-top: 16px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; }
+.connect-live-flow .live-flow-header { padding: 16px 0 14px; gap: 10px; }
+.connect-live-flow .live-flow-header h2 { font-size: 20px; }
+.connect-live-flow .live-flow-header .eyebrow, .connect-live-flow .live-flow-header .badge { font-size: 12px; }
+.connect-live-flow .live-flow-header .eyebrow { letter-spacing: .05em; }
+.connect-live-flow .live-flow-totals { margin: 0; gap: 10px; }
+.connect-live-flow .live-flow-totals dt, .connect-live-flow .flow-key, .connect-live-flow .flow-inspector-heading > span, .connect-live-flow .flow-inspector-row small, .connect-live-flow .flow-inspector-row > div:last-of-type, .connect-live-flow .flow-coverage, .connect-live-flow .live-flow-footer { font-size: 12px; }
+.connect-live-flow .live-flow-totals dd { font-size: 18px; letter-spacing: -.4px; }
+.connect-live-flow .flow-canvas { min-height: 260px; }
+.connect-live-flow .flow-canvas svg { min-height: 235px; max-height: 280px; }
+.connect-live-flow .flow-empty { min-height: 240px; padding: 24px 12px; }
+.connect-live-flow .flow-key { padding: 0 0 14px; gap: 8px 12px; }
+.connect-live-flow .flow-inspect-control { margin: 0; gap: 10px; }
+.connect-live-flow .flow-inspector { margin: 0 0 12px; }
+.connect-live-flow .live-flow-footer { padding: 12px 0; background: transparent; }
+.traffic-sampling-error { color: #876661; font-size: 12px; line-height: 1.5; margin: 10px 0 0; overflow-wrap: anywhere; }
 .connection-panel-onboarding .connection-heading h1 { font-size: 28px; }
 .connection-account:empty { display: none; }
 .desktop-card { display: flex; align-items: center; gap: 10px; padding: 13px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
@@ -176,8 +186,6 @@
   .connect-layout { margin-top: 14px; }
   .connection-heading h1 { font-size: 28px; }
   .connection-overview { padding-top: 14px; }
-  .connection-illustration .connect-mesh { height: 112px; }
-  .connection-panel-onboarding .connect-mesh { height: 76px; }
   .fact-card { min-height: 64px; padding: 10px; }
   .connection-facts .fact-count { font-size: 28px; }
   .catalog-panel { padding-top: 18px; }
@@ -202,8 +210,6 @@
   .connection-panel { overflow: visible; padding: 0; }
   .connection-overview { padding: 19px 18px 14px; }
   .connection-heading h1 { font-size: 34px; }
-  .connection-illustration .connect-mesh { height: 190px; max-width: 400px; margin: 0 auto; }
-  .connection-panel-onboarding .connect-mesh { height: 130px; }
   .desktop-card { padding: 15px; flex-wrap: wrap; }
   .fact-card { min-height: 80px; padding: 13px; }
   .connection-trust { padding-top: 4px; }

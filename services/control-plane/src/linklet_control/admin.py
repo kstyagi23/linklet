@@ -874,7 +874,9 @@ def network_activity(principal: Reader, session: DB, limit: ACTIVITY_LIMIT = 100
                 "revision": plan.revision,
                 "status": plan.status,
                 "is_safe": plan.is_safe,
-                "lease_until": timestamp(plan.lease_until) if plan.lease_until is not None else None,
+                "lease_until": timestamp(plan.lease_until)
+                if plan.lease_until is not None
+                else None,
                 "selected_configurations": sorted(set(selections[plan.id]) & configurations),
                 "vpn_ids": sorted(
                     vpn_id
@@ -882,7 +884,9 @@ def network_activity(principal: Reader, session: DB, limit: ACTIVITY_LIMIT = 100
                     if vpn_id in vpns and vpns[vpn_id].worker_id == worker_id
                 ),
                 "previous_plan_id": (
-                    previous.id if previous is not None and previous.device_id == plan.device_id else None
+                    previous.id
+                    if previous is not None and previous.device_id == plan.device_id
+                    else None
                 ),
             }
         )
@@ -901,7 +905,8 @@ def network_activity(principal: Reader, session: DB, limit: ACTIVITY_LIMIT = 100
                 device.status == "approved"
                 and membership_status == "approved"
                 and verified_at is not None
-                and device.diagnostic_state not in {"simulation", "disconnected", "authorization_expired"}
+                and device.diagnostic_state
+                not in {"simulation", "disconnected", "authorization_expired"}
                 and sample.recent_at(now)
                 and plan is not None
                 and plan.device_id == device.id
@@ -920,7 +925,9 @@ def network_activity(principal: Reader, session: DB, limit: ACTIVITY_LIMIT = 100
                 "name": device.name,
                 "platform": device.platform,
                 "status": device.status,
-                "last_seen_at": timestamp(device.last_seen_at) if device.last_seen_at is not None else None,
+                "last_seen_at": timestamp(device.last_seen_at)
+                if device.last_seen_at is not None
+                else None,
                 "reported_state": device.diagnostic_state,
                 "traffic": traffic,
             }
@@ -934,7 +941,10 @@ def network_activity(principal: Reader, session: DB, limit: ACTIVITY_LIMIT = 100
         "truncated": truncated,
         "devices": public_devices,
         "vpns": [
-            {field: getattr(vpn, field) for field in ("id", "name", "worker_id", "status", "country_code", "city")}
+            {
+                field: getattr(vpn, field)
+                for field in ("id", "name", "worker_id", "status", "country_code", "city")
+            }
             for vpn in vpn_rows
         ],
         "plans": public_plans,

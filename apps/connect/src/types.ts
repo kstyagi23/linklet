@@ -1,3 +1,5 @@
+import type { TrafficSample } from '@linklet/ui';
+
 export type ConnectionState = 'disconnected' | 'provisioning' | 'connecting' | 'connected' | 'degraded' | 'conflict' | 'authorization_expired' | 'worker_unavailable' | 'failed';
 export interface SafeError { code: string; message: string; conflicts?: string[] }
 export interface Device { id: string; name: string; platform: 'windows' | 'linux' | 'macos'; status: string }
@@ -34,4 +36,3 @@ export interface ConnectBridge {
   disconnect(): Promise<Status>;
   diagnostics(): Promise<Diagnostics>;
 }
-import type { TrafficSample } from '@linklet/ui';

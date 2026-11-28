@@ -13,7 +13,8 @@ function validActivity(value: NetworkActivity) {
   const devices = new Set(value.devices.map(device => device?.id));
   const vpns = new Set(value.vpns.map(vpn => vpn?.id));
   if (devices.size !== value.devices.length || vpns.size !== value.vpns.length || new Set(value.plans.map(plan => plan?.id)).size !== value.plans.length) return false;
-  return value.vpns.every(vpn => vpn && text(vpn.id) && text(vpn.name) && text(vpn.worker_id) && text(vpn.status))
+  return value.vpns.every(vpn => vpn && text(vpn.id) && text(vpn.name) && text(vpn.worker_id) && text(vpn.status)
+      && (vpn.country_code === null || text(vpn.country_code)) && (vpn.city === null || text(vpn.city)))
     && value.plans.every(plan => plan && text(plan.id) && devices.has(plan.device_id) && Number.isSafeInteger(plan.revision) && plan.revision >= 0 && text(plan.status)
       && typeof plan.is_safe === 'boolean' && date(plan.lease_until) && Array.isArray(plan.vpn_ids) && plan.vpn_ids.length <= 16 && plan.vpn_ids.every(id => vpns.has(id))
       && Array.isArray(plan.selected_configurations) && plan.selected_configurations.length <= 64 && plan.selected_configurations.every(text))
@@ -27,6 +28,7 @@ type View = { data: NetworkActivity | null; rates: Map<string, { rxRate: number 
 export function NetworkActivityPanel({ client, refreshVersion, onPermissionLost }: { client: ControlPlaneClient; refreshVersion: number; onPermissionLost: () => void }) {
   const [view, setView] = useState<View>({ data: null, rates: new Map(), receivedAt: 0, error: '' });
   const [clock, setClock] = useState(Date.now);
+  const [visible, setVisible] = useState(() => !document.hidden);
   const previousSamples = useRef(new Map<string, TrafficSample>());
   const permissionLost = useEffectEvent(onPermissionLost);
 
@@ -78,6 +80,7 @@ export function NetworkActivityPanel({ client, refreshVersion, onPermissionLost 
     }
     function visibilityChanged() {
       window.clearTimeout(timer);
+      setVisible(!document.hidden);
       if (document.hidden) controller?.abort();
       else { resumeImmediately = true; setClock(Date.now()); void poll(); }
     }
@@ -88,7 +91,7 @@ export function NetworkActivityPanel({ client, refreshVersion, onPermissionLost 
 
   const data = view.data;
   const age = Math.max(0, clock - view.receivedAt);
-  const current = !!data && !view.error && age <= 30_000 && !document.hidden;
+  const current = !!data && !view.error && age <= 30_000 && visible;
   const serverNow = data ? Date.parse(data.generated_at) + age : clock;
   const nodes: FlowNode[] = [];
   const links: FlowLink[] = [];

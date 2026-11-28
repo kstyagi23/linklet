@@ -10,7 +10,7 @@ RUN cargo build --release --locked -p linklet-node
 
 FROM debian:bookworm-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates wireguard-tools iproute2 nftables \
+    && apt-get install -y --no-install-recommends ca-certificates wireguard-tools iproute2 nftables procps \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/lib/linklet-node \
     && chmod 700 /var/lib/linklet-node
