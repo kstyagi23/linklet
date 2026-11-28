@@ -27,6 +27,7 @@ from .models import (
     Worker,
     WorkerCredential,
     WorkerRegistrationToken,
+    LauncherWorker,
     WorkerSnapshot,
 )
 from .planner import desired_snapshot, invalidate_plans, maintenance, reconcile_workers, rollback
@@ -85,6 +86,14 @@ def enroll(body: WorkerEnroll, request: Request, session: DB):
     worker = Worker(organization_id=token.organization_id, name=token.name)
     session.add(worker)
     session.flush()
+    managed = session.scalar(select(LauncherWorker).where(
+        LauncherWorker.organization_id == token.organization_id,
+        LauncherWorker.registration_token_id == token.id,
+    ).with_for_update())
+    if managed is not None:
+        if managed.worker_id is not None or managed.name != token.name:
+            raise Problem(409, "launcher_enrollment_binding_invalid", "The managed worker enrollment binding is not available.")
+        managed.worker_id = worker.id
     pem, fingerprint, expires = runtime.keys.issue_worker_certificate(
         csr, worker.organization_id, worker.id, runtime.settings.worker_certificate_seconds
     )

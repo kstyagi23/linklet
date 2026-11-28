@@ -103,6 +103,8 @@ def origin(scheme: str, hostname: str, number: int) -> str:
 
 
 def validate(args) -> dict:
+    if args.state_dir.is_symlink():
+        raise LaunchError("unsafe_state_directory", "--state-dir must not be a symbolic link")
     try:
         address = ipaddress.ip_address("127.0.0.1" if args.host == "localhost" else args.host)
     except ValueError:
@@ -132,7 +134,7 @@ def validate(args) -> dict:
         backend = "native" if sys.platform.startswith("linux") else "docker"
     if args.wg and backend == "native" and not sys.platform.startswith("linux"):
         raise LaunchError("native_worker_unsupported", "Native WireGuard enforcement Node requires Linux; select --wg-backend docker on this platform")
-    if args.wg and backend == "docker" and not sys.platform.startswith("linux") and address.is_loopback:
+    if args.wg and backend == "docker" and address.is_loopback:
         raise LaunchError("docker_host_unreachable", "Docker Node needs a non-loopback host listener; use --host 0.0.0.0 --public-host localhost (HTTPS is automatic)")
     tls = bool(args.tls_cert or args.self_signed or args.environment == "production" or not address.is_loopback)
     if args.public_url:
@@ -150,14 +152,14 @@ def validate(args) -> dict:
     if args.public_host and args.public_url and args.public_host != public_host:
         raise LaunchError("public_host_mismatch", "--public-host must match --public-url")
     connect_host = "::1" if address.version == 6 and address.is_unspecified else "127.0.0.1" if address.is_unspecified else str(address)
-    worker_host = "host.docker.internal" if args.wg and backend == "docker" and not sys.platform.startswith("linux") else connect_host
+    worker_host = "host.docker.internal" if args.wg and backend == "docker" else connect_host
     worker_url = args.worker_url or origin("https", worker_host, args.worker_port)
     parsed_worker = urlsplit(worker_url)
     if parsed_worker.scheme != "https" or not parsed_worker.hostname or parsed_worker.username or parsed_worker.password or parsed_worker.path not in {"", "/"} or parsed_worker.query or parsed_worker.fragment:
         raise LaunchError("invalid_worker_url", "--worker-url must be a reachable HTTPS origin without credentials")
     if args.wg_dry_run and not args.wg:
         raise LaunchError("wg_required", "--wg-dry-run requires --wg")
-    return {"root_dir": ROOT, "state_dir": args.state_dir.expanduser().resolve(), "host": str(address), "connect_host": connect_host, "public_host": public_host, "public_url": public_url, "tls": tls, "worker_backend": backend, "worker_url": worker_url, "backend_url": origin("https" if tls else "http", connect_host, args.server_port), "server_url": origin("https", worker_host, args.server_port) if args.wg and backend == "docker" and not sys.platform.startswith("linux") else origin("https" if tls else "http", connect_host, args.server_port)}
+    return {"root_dir": ROOT, "state_dir": args.state_dir.expanduser().resolve(), "host": str(address), "connect_host": connect_host, "public_host": public_host, "public_url": public_url, "tls": tls, "worker_backend": backend, "worker_url": worker_url, "backend_url": origin("https" if tls else "http", connect_host, args.server_port), "server_url": origin("https", worker_host, args.server_port) if args.wg and backend == "docker" else origin("https" if tls else "http", connect_host, args.server_port)}
 
 
 def check_ports(host: str, numbers: list[int]):
@@ -254,7 +256,12 @@ class Supervisor:
     def close(self):
         for process, stop, env in reversed(self.children):
             if stop:
-                run(stop, env=env, capture_output=True, timeout=40)
+                try:
+                    stopped = run(stop, env=env, capture_output=True, timeout=40)
+                    if stopped.returncode:
+                        print("Owned worker stop command failed; its authorization leases remain bounded.", file=sys.stderr)
+                except LaunchError:
+                    print("Owned worker stop command failed; continuing cleanup of other owned servers.", file=sys.stderr)
             if process.poll() is not None:
                 continue
             if os.name == "nt":
@@ -267,8 +274,11 @@ class Supervisor:
             try:
                 process.wait(timeout=20)
             except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+                try:
+                    process.kill()
+                    process.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    print("An owned privileged process did not exit; check the local worker supervisor.", file=sys.stderr)
 
 
 def admin_password(args) -> str | None:
@@ -323,6 +333,7 @@ def main() -> int:
             print(json.dumps({"status": "checks_passed", "environment": args.environment, "conda_active": dependencies["conda_active"], "host": options["host"], "server_port": args.server_port, "dashboard_port": args.dashboard_port, "worker_port": args.worker_port, "wg_backend": options["worker_backend"] if args.wg else None, "mutations": False}))
             return 0
         env = dict(dependencies["env"])
+        env.update({name: value for name, value in os.environ.items() if name.startswith("LINKLET_") and name not in SECRET_NAMES})
         state = options["state_dir"]
         lock = LaunchLock(state)
         env.update(LINKLET_ENV=args.environment, LINKLET_STATE_DIR=str(state), LINKLET_DATABASE_URL=args.database_url or os.environ.get("LINKLET_DATABASE_URL") or f"sqlite:///{(state / 'console.db').as_posix()}", LINKLET_HOST=options["host"], LINKLET_PORT=str(args.server_port), LINKLET_WORKER_HOST=options["host"], LINKLET_WORKER_PORT=str(args.worker_port), LINKLET_WORKER_URL=options["worker_url"], LINKLET_CORS_ORIGINS=json.dumps([options["public_url"]]), NODE_TLS_REJECT_UNAUTHORIZED="1")
@@ -339,7 +350,7 @@ def main() -> int:
             initialize = ["init-dev"] if args.environment == "development" else ["init-secrets", "--worker-hostname", urlsplit(options["worker_url"]).hostname]
             console(python, initialize, env)
         hostnames = {options["public_host"], options["connect_host"], urlsplit(options["worker_url"]).hostname}
-        if args.wg and options["worker_backend"] == "docker" and not sys.platform.startswith("linux"):
+        if args.wg and options["worker_backend"] == "docker":
             hostnames.add("host.docker.internal")
         result = run([python, str(ROOT / "scripts/launch_crypto.py"), *[part for name in sorted(hostnames) for part in ("--hostname", name)]], env=env, capture_output=True, timeout=30)
         if result.returncode:
@@ -365,11 +376,15 @@ def main() -> int:
         if args.mfa_output:
             admin_args.extend(["--mfa-output", str(args.mfa_output.expanduser().resolve())])
         admin_env = dict(env)
+        if "INSECURE_PASS" in os.environ:
+            admin_env["INSECURE_PASS"] = os.environ["INSECURE_PASS"]
         if password is not None:
             admin_env["LINKLET_LAUNCH_ADMIN_PASSWORD"] = password
         admin = console(python, admin_args, admin_env)
         for name in SECRET_NAMES:
             env.pop(name, None)
+        if args.default_admin_password_env:
+            env.pop(args.default_admin_password_env, None)
         options.update({key: getattr(args, key) for key in ("environment", "wg_listen_port", "wg_server_address", "wg_interface", "wg_country_code", "forwarding_mode", "egress_interface", "no_install", "no_system_install", "yes", "enable_forwarding", "wg_dry_run", "wg_endpoint", "worker_state_dir")})
         options.update(instance_id=instance(state), organization_id=admin["organization_id"], cargo_path=dependencies.get("cargo_path"), docker_path=dependencies.get("docker_path"))
         certificate = args.tls_cert.expanduser().resolve() if args.tls_cert else state / "listener.pem"
@@ -377,7 +392,7 @@ def main() -> int:
         api_ca = args.api_ca.expanduser().resolve() if args.api_ca else state / "ca.pem" if not args.tls_cert else None
         options.update(api_ca=api_ca, worker_ca=state / "ca.pem")
         if not args.api_only:
-            build_env = dict(env)
+            build_env = {name: value for name, value in env.items() if not name.startswith("LINKLET_") and name != "INSECURE_PASS"}
             build_env["VITE_CONTROL_PLANE_URL"] = "/"
             built = run([dependencies["npm"], "run", "build", "--workspace", "@linklet/console"], env=build_env, timeout=180)
             if built.returncode:

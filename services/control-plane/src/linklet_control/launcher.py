@@ -121,7 +121,7 @@ def _admin_public(session, marker):
     if marker is None:
         return None
     user = session.get(User, marker.user_id)
-    membership = session.scalar(select(Membership).where(Membership.user_id == marker.user_id, Membership.organization_id == marker.organization_id))
+    membership = session.scalar(select(Membership).where(Membership.user_id == marker.user_id, Membership.organization_id == marker.organization_id).execution_options(populate_existing=True))
     if user is None or membership is None:
         raise Problem(409, "launcher_admin_binding_invalid", "The managed administrator binding is invalid.")
     return {"organization_id": marker.organization_id, "user_id": user.id, "email": user.email, "display_name": user.display_name, "mfa_enabled": user.totp_seed is not None, "mfa_setup_file": marker.mfa_setup_file, "role": membership.role, "status": membership.status}
@@ -204,6 +204,10 @@ def launcher_admin(settings: Settings, body: LauncherAdminInput, *, password: st
                 session.refresh(user)
                 if marker:
                     _managed_owner(session, organization.id)
+                else:
+                    membership = session.scalar(select(Membership).where(Membership.organization_id == organization.id, Membership.user_id == user.id).execution_options(populate_existing=True))
+                    if membership is None or membership.role != "owner" or membership.status != "approved" or user.email_verified_at is None or user.home_organization_id != organization.id:
+                        raise Problem(409, "launcher_owner_changed", "The candidate is no longer a verified approved owner; it was not adopted or promoted.")
             if organization is None:
                 organization = Organization(name=body.organization_name or "Linklet")
                 session.add(organization)
