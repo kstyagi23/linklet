@@ -225,7 +225,26 @@ async fn execute(cli: Cli) -> Result {
             let credentials = match std::fs::symlink_metadata(&state_dir) {
                 Ok(_) => {
                     let store = ProtectedStore::open(&state_dir)?;
-                    store.read_json::<Credentials>("identity.json")?
+                    let credentials = store.read_json::<Credentials>("identity.json")?;
+                    if credentials.is_none()
+                        && (store.read_private("desired-state.json")?.is_some()
+                            || store.read_private("apply-journal.json")?.is_some()
+                            || store.read_private("rotation-pending.json")?.is_some()
+                            || std::fs::read_dir(&state_dir)
+                                .map_err(|_| NodeError::Storage)?
+                                .any(|entry| {
+                                    entry.ok().is_none_or(|entry| {
+                                        entry.file_name().to_str().is_some_and(|name| {
+                                            (name.starts_with("vpn-") && name.ends_with(".key"))
+                                                || (name.starts_with("sync-")
+                                                    && name.ends_with(".conf"))
+                                        })
+                                    })
+                                }))
+                    {
+                        return Err(NodeError::InvalidRestartState);
+                    }
+                    credentials
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(_) => return Err(NodeError::Storage),

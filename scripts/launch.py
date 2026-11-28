@@ -676,6 +676,9 @@ def main() -> int:
             worker_backend=options["worker_backend"],
             tool_dir=ROOT / ".linklet" / "tools",
         )
+        dependency_options["secret_env_names"] = sorted(
+            SECRET_NAMES | ({args.default_admin_password_env} if args.default_admin_password_env else set())
+        )
         dependencies = prepare_dependencies(dependency_options, run)
         python = dependencies["python"]
         if args.check_only:

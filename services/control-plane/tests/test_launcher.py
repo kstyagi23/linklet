@@ -27,6 +27,7 @@ from linklet_control.launcher import (
     launcher_worker_status,
     launcher_worker_token,
 )
+from linklet_control.launcher_files import validate_mfa_output, write_mfa_output
 from linklet_control.models import (
     VPN,
     AuditEvent,
@@ -401,3 +402,18 @@ def test_launcher_database_binding_constraints_and_migration_drift(env):
     command.check(config)
     with env.runtime.db.engine.connect() as connection:
         assert {"launcher_registry", "launcher_default_admins", "launcher_workers"}.issubset(inspect(connection).get_table_names())
+
+
+def test_one_time_mfa_file_is_private_at_creation_and_never_overwritten(tmp_path):
+    if os.name != "nt":
+        os.chmod(tmp_path, 0o700)
+    target = validate_mfa_output(tmp_path / "mfa.json")
+    write_mfa_output(target, b'{"secret":"one-time-test-seed"}\n')
+    assert target.read_bytes() == b'{"secret":"one-time-test-seed"}\n'
+    with pytest.raises(Problem):
+        validate_mfa_output(target)
+    with pytest.raises(OSError):
+        write_mfa_output(target, b"must not overwrite")
+    assert target.read_bytes() == b'{"secret":"one-time-test-seed"}\n'
+    if os.name != "nt":
+        assert target.stat().st_mode & 0o077 == 0

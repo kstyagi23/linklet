@@ -589,8 +589,10 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
     expected_worker = ownership.get("worker_id")
     if expected_worker is not None:
         expected_worker = _uuid(expected_worker, "backend worker_id")
-    if ownership.get("status") == "revoked":
+    if ownership.get("status") == "revoked" or ownership.get("control_status") == "worker_revoked":
         raise LocalWorkerError("managed_worker_revoked", "The managed worker is revoked; preserve its private identity and use explicit administrator recovery, not automatic replacement enrollment.")
+    if ownership.get("control_status") == "credential_expired":
+        raise LocalWorkerError("worker_certificate_expired", "The backend's managed worker credential has expired. Preserve private identity/network state and perform explicit administrator recovery, never automatic replacement enrollment.")
     if ctx["backend"] == "native":
         if not ctx["dry_run"]:
             _native_tools(ctx)
@@ -649,7 +651,7 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
             raise LocalWorkerError("worker_ownership_mismatch", "The enrolled worker was not atomically bound to this backend instance/organization; it was not adopted.")
     gateway_args = ["--worker-id", worker_id, "--name", ctx["gateway_name"], "--endpoint", ctx["endpoint"], "--interface-name", ctx["interface"], "--listen-port", str(ctx["port"]), "--server-address", ctx["server_address"]]
     if options.get("wg_country_code"):
-        gateway_args += ["--country-code", str(options["wg_country_code"])]
+        ctx["warnings"].append("Local gateway geography remains unverified (ZZ/Local); no country claim is applied by the worker launcher.")
     gateway = _backend(ctx, "launcher-worker-gateway", *gateway_args)
     vpn_id = _uuid(gateway.get("vpn_id"), "backend vpn_id")
     revision = gateway.get("desired_revision")
@@ -719,12 +721,12 @@ def wait_local_worker(prepared: dict, options: dict, env: dict[str, str], consol
             last_seen = seen_at.timestamp() if seen_at.tzinfo is not None else None
         except ValueError:
             last_seen = None
-    fresh = type(last_seen) in {int, float} and last_seen >= prepared["ready_after"]
+    fresh = type(last_seen) in {int, float} and prepared["ready_after"] <= last_seen <= datetime.now(UTC).timestamp() + 5
     ready = (
         not prepared.get("simulation", False) and not ctx["dry_run"]
         and type(revision) is int and type(applied) is int
         and applied == revision and applied >= prepared["desired_revision"]
-        and value.get("control_status") == "connected" and value.get("public_key_ready") is True
+        and value.get("control_connected") is True and value.get("public_key_ready") is True
         and valid_key and value.get("error_code") is None and value.get("status") != "revoked"
         and fresh
     )
@@ -732,7 +734,7 @@ def wait_local_worker(prepared: dict, options: dict, env: dict[str, str], consol
         "worker_id": prepared["worker_id"], "vpn_id": prepared["vpn_id"],
         "desired_revision": revision if type(revision) is int else 0,
         "applied_revision": applied if type(applied) is int else 0,
-        "control_connected": value.get("control_status") == "connected",
+        "control_connected": value.get("control_connected") is True,
         "fresh_heartbeat": fresh,
         "public_key_ready": valid_key and value.get("public_key_ready") is True,
         "simulation": prepared.get("simulation", False) or ctx["dry_run"],

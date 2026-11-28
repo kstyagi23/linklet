@@ -93,6 +93,7 @@ class Runner:
             "desired_revision": 1 if self.vpn_id else 0,
             "applied_revision": self.applied_revision,
             "control_status": self.control_status,
+            "control_connected": self.control_status == "connected",
             "status": "active" if self.worker_id else None,
             "last_seen_at": self.last_seen,
             "error_code": None,

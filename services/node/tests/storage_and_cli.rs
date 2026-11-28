@@ -321,3 +321,33 @@ fn cli_inspect_corrupt_identity_fails_closed_without_echoing_secret_input() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("PUBLIC_TEST_DO_NOT_ECHO"));
     assert!(path.join("identity.json").exists());
 }
+
+#[test]
+fn cli_inspect_missing_managed_credentials_never_treats_inventory_as_fresh_enrollment() {
+    for name in [
+        "desired-state.json",
+        "apply-journal.json",
+        "rotation-pending.json",
+        "vpn-00000000-0000-0000-0000-000000000001.key",
+        "sync-interrupted.conf",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("node");
+        {
+            let store = ProtectedStore::open(&path).unwrap();
+            store
+                .write_private(name, b"PUBLIC_TEST_MANAGED_STATE_DO_NOT_RESET")
+                .unwrap();
+        }
+        let original = std::fs::read(path.join(name)).unwrap();
+        let output = inspect(&path);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("invalid_restart_state"));
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("PUBLIC_TEST_MANAGED_STATE")
+        );
+        assert!(!path.join("identity.json").exists());
+        assert_eq!(std::fs::read(path.join(name)).unwrap(), original);
+    }
+}
