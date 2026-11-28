@@ -8,16 +8,17 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Annotated
 
 import uvicorn
-from pydantic import Field, ValidationError
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from alembic import command
 
 from .api import create_app
+from .admin_policy import _InsecureBootstrap
+from .admin_policy import password_model as _bootstrap_model
 from .crypto import PASSWORDS, KeyStore, initialize_secrets, write_secret
 from .db import migration_config
 from .errors import Problem
@@ -30,28 +31,6 @@ from .settings import Settings
 
 def migrate(settings: Settings) -> None:
     command.upgrade(migration_config(settings), "head")
-
-
-class _InsecureBootstrap(Register):
-    password: Annotated[
-        str,
-        Field(
-            min_length=1,
-            max_length=128,
-            repr=False,
-            json_schema_extra={"format": "password", "writeOnly": True},
-        ),
-    ]
-
-
-def _bootstrap_model(settings: Settings, insecure_password: bool) -> type[Register]:
-    if insecure_password and settings.environment != "development":
-        raise Problem(
-            422,
-            "insecure_password_override_forbidden",
-            "INSECURE_PASS is allowed only for development bootstrap. Unset it in production.",
-        )
-    return _InsecureBootstrap if insecure_password else Register
 
 
 def bootstrap(

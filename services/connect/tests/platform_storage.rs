@@ -9,6 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -25,10 +26,11 @@ use linklet_connect::{
         validate_executable,
     },
     config::{BackendConfig, Platform, default_token_path_for},
-    model::SecretString,
+    model::{ConnectionState, SecretString, SelectRequest},
+    service::Service,
     store::{ProtectedStore, read_ipc_token},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use zeroize::Zeroizing;
 
 fn resolved() -> ResolvedPlan {
@@ -344,12 +346,27 @@ fn executable_checks_reject_relative_or_user_mutable_paths() {
     assert!(validate_executable(&executable).is_err());
 }
 
+#[derive(Default)]
 struct ScriptExecutor {
     commands: Mutex<Vec<(Tool, Vec<String>)>>,
     exists: AtomicBool,
     fail_route: AtomicBool,
     alias: Mutex<String>,
     race: AtomicBool,
+    samples: Mutex<(String, String)>,
+    hang_transfer: AtomicBool,
+    transfer_started: Notify,
+    transfer_gate: Notify,
+}
+
+impl ScriptExecutor {
+    async fn set_counters(&self, handshake: i64, rx: u64, tx: u64) {
+        let key = &resolved().plan.gateways[0].server_public_key;
+        *self.samples.lock().await = (
+            format!("{key}\t{handshake}\n"),
+            format!("{key}\t{rx}\t{tx}\n"),
+        );
+    }
 }
 #[async_trait]
 impl CommandExecutor for ScriptExecutor {
@@ -393,6 +410,16 @@ impl CommandExecutor for ScriptExecutor {
             stdout = "[]".to_owned();
         } else if args == vec!["-j", "-4", "rule", "show"] {
             stdout = r#"[{"priority":0,"src":"all","table":"local"},{"priority":32766,"src":"all","table":"main"},{"priority":32767,"src":"all","table":"default"}]"#.to_owned();
+        } else if spec.tool == Tool::Wg && args == vec!["show", "llconnect", "latest-handshakes"] {
+            stdout = self.samples.lock().await.0.clone();
+            success = self.exists.load(Ordering::SeqCst);
+        } else if spec.tool == Tool::Wg && args == vec!["show", "llconnect", "transfer"] {
+            stdout = self.samples.lock().await.1.clone();
+            success = self.exists.load(Ordering::SeqCst);
+            if self.hang_transfer.load(Ordering::SeqCst) {
+                self.transfer_started.notify_one();
+                self.transfer_gate.notified().await;
+            }
         }
         Ok(CommandOutput {
             success,
@@ -420,6 +447,7 @@ async fn linux_adapter_uses_one_source_safe_argv_protected_files_and_owned_clean
             fail_route: AtomicBool::new(fail),
             alias: Mutex::new(String::new()),
             race: AtomicBool::new(false),
+            ..Default::default()
         });
         let adapter =
             NativeAdapter::new(Platform::Linux, executor.clone(), store.clone(), None, None);
@@ -492,6 +520,7 @@ async fn failed_interface_create_never_deletes_a_foreign_reserved_name() {
         fail_route: AtomicBool::new(false),
         alias: Mutex::new(String::new()),
         race: AtomicBool::new(true),
+        ..Default::default()
     });
     let adapter = NativeAdapter::new(Platform::Linux, executor.clone(), store, None, None);
     assert!(

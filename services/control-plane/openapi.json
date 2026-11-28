@@ -510,6 +510,16 @@
             ],
             "title": "State",
             "type": "string"
+          },
+          "traffic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrafficSample"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1679,6 +1689,290 @@
         "title": "Meta",
         "type": "object"
       },
+      "NetworkActivity": {
+        "additionalProperties": false,
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkActivityDevice"
+            },
+            "maxItems": 200,
+            "title": "Devices",
+            "type": "array"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkActivityPlan"
+            },
+            "maxItems": 400,
+            "title": "Plans",
+            "type": "array"
+          },
+          "poll_after_seconds": {
+            "const": 10,
+            "default": 10,
+            "title": "Poll After Seconds",
+            "type": "integer"
+          },
+          "reachability": {
+            "const": "unchecked",
+            "default": "unchecked",
+            "title": "Reachability",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "traffic_source": {
+            "const": "device_wireguard",
+            "default": "device_wireguard",
+            "description": "Authenticated device self-report, not verified resource connectivity.",
+            "title": "Traffic Source",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "vpns": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkActivityVPN"
+            },
+            "maxItems": 512,
+            "title": "Vpns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "generated_at",
+          "truncated",
+          "devices",
+          "vpns",
+          "plans"
+        ],
+        "title": "NetworkActivity",
+        "type": "object"
+      },
+      "NetworkActivityDevice": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "name": {
+            "maxLength": 80,
+            "title": "Name",
+            "type": "string"
+          },
+          "platform": {
+            "maxLength": 16,
+            "title": "Platform",
+            "type": "string"
+          },
+          "reported_state": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported State"
+          },
+          "status": {
+            "maxLength": 16,
+            "title": "Status",
+            "type": "string"
+          },
+          "traffic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrafficSampleWithReceivedAt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "platform",
+          "status",
+          "last_seen_at",
+          "reported_state",
+          "traffic"
+        ],
+        "title": "NetworkActivityDevice",
+        "type": "object"
+      },
+      "NetworkActivityPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "is_safe": {
+            "title": "Is Safe",
+            "type": "boolean"
+          },
+          "lease_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease Until"
+          },
+          "previous_plan_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Plan Id"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "selected_configurations": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Selected Configurations",
+            "type": "array"
+          },
+          "status": {
+            "maxLength": 32,
+            "title": "Status",
+            "type": "string"
+          },
+          "vpn_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Vpn Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "device_id",
+          "revision",
+          "status",
+          "is_safe",
+          "lease_until",
+          "selected_configurations",
+          "vpn_ids",
+          "previous_plan_id"
+        ],
+        "title": "NetworkActivityPlan",
+        "type": "object"
+      },
+      "NetworkActivityVPN": {
+        "additionalProperties": false,
+        "properties": {
+          "city": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "City"
+          },
+          "country_code": {
+            "anyOf": [
+              {
+                "maxLength": 2,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Country Code"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "maxLength": 16,
+            "title": "Status",
+            "type": "string"
+          },
+          "worker_id": {
+            "format": "uuid",
+            "title": "Worker Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "worker_id",
+          "status",
+          "country_code",
+          "city"
+        ],
+        "title": "NetworkActivityVPN",
+        "type": "object"
+      },
       "PlanCreate": {
         "additionalProperties": false,
         "properties": {
@@ -2425,6 +2719,170 @@
           "token"
         ],
         "title": "TokenInput",
+        "type": "object"
+      },
+      "TrafficPeerSample": {
+        "additionalProperties": false,
+        "properties": {
+          "last_handshake_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "maxLength": 35,
+                "minLength": 20,
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|\\+00:00)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Handshake At"
+          },
+          "rx_bytes": {
+            "maxLength": 20,
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Rx Bytes",
+            "type": "string"
+          },
+          "tx_bytes": {
+            "maxLength": 20,
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Tx Bytes",
+            "type": "string"
+          },
+          "vpn_id": {
+            "format": "uuid",
+            "title": "Vpn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "vpn_id",
+          "last_handshake_at",
+          "rx_bytes",
+          "tx_bytes"
+        ],
+        "title": "TrafficPeerSample",
+        "type": "object"
+      },
+      "TrafficSample": {
+        "additionalProperties": false,
+        "properties": {
+          "counter_epoch": {
+            "format": "uuid",
+            "maxLength": 36,
+            "minLength": 36,
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Counter Epoch",
+            "type": "string"
+          },
+          "peers": {
+            "items": {
+              "$ref": "#/components/schemas/TrafficPeerSample"
+            },
+            "maxItems": 16,
+            "title": "Peers",
+            "type": "array"
+          },
+          "plan_id": {
+            "format": "uuid",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "sample_tick_ms": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Sample Tick Ms",
+            "type": "integer"
+          },
+          "sampled_at": {
+            "format": "date-time",
+            "maxLength": 35,
+            "minLength": 20,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|\\+00:00)$",
+            "title": "Sampled At",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema_version",
+          "plan_id",
+          "counter_epoch",
+          "sampled_at",
+          "sample_tick_ms",
+          "peers"
+        ],
+        "title": "TrafficSample",
+        "type": "object"
+      },
+      "TrafficSampleWithReceivedAt": {
+        "additionalProperties": false,
+        "properties": {
+          "counter_epoch": {
+            "format": "uuid",
+            "maxLength": 36,
+            "minLength": 36,
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Counter Epoch",
+            "type": "string"
+          },
+          "peers": {
+            "items": {
+              "$ref": "#/components/schemas/TrafficPeerSample"
+            },
+            "maxItems": 16,
+            "title": "Peers",
+            "type": "array"
+          },
+          "plan_id": {
+            "format": "uuid",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "received_at": {
+            "format": "date-time",
+            "maxLength": 35,
+            "minLength": 20,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|\\+00:00)$",
+            "title": "Received At",
+            "type": "string"
+          },
+          "sample_tick_ms": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Sample Tick Ms",
+            "type": "integer"
+          },
+          "sampled_at": {
+            "format": "date-time",
+            "maxLength": 35,
+            "minLength": 20,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|\\+00:00)$",
+            "title": "Sampled At",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema_version",
+          "plan_id",
+          "counter_epoch",
+          "sampled_at",
+          "sample_tick_ms",
+          "peers",
+          "received_at"
+        ],
+        "title": "TrafficSampleWithReceivedAt",
         "type": "object"
       },
       "UserPublic": {
@@ -3870,6 +4328,56 @@
           }
         ],
         "summary": "Outbox",
+        "tags": [
+          "administration"
+        ]
+      }
+    },
+    "/api/v1/admin/network-activity": {
+      "get": {
+        "operationId": "network_activity_api_v1_admin_network_activity_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkActivity"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Network Activity",
         "tags": [
           "administration"
         ]

@@ -598,21 +598,7 @@ pub async fn harness_with_timeout(simulation: bool, provisioning_timeout: Durati
     let adapter = Arc::new(MockAdapter::new(simulation));
     let networks = Arc::new(MockNetworks::default());
     let executor = Arc::new(MockExecutor::default());
-    let config = ServiceConfig {
-        backend: BackendConfig {
-            server_url: "https://198.51.100.10".parse().unwrap(),
-            trusted_ca: None,
-            insecure_loopback: false,
-            signing_public_key: signing_public_key(),
-            signing_key_id: "test-key".to_owned(),
-        },
-        platform: Platform::current().unwrap(),
-        simulation,
-        provisioning_timeout,
-        poll_interval: Duration::from_millis(10),
-        monitor_interval: Duration::from_millis(25),
-        renewal_margin: Duration::from_secs(2),
-    };
+    let config = service_config(simulation, provisioning_timeout);
     let service = Service::new(
         config,
         backend.clone(),
@@ -631,6 +617,24 @@ pub async fn harness_with_timeout(simulation: bool, provisioning_timeout: Durati
         networks,
         executor,
         service,
+    }
+}
+
+pub fn service_config(simulation: bool, provisioning_timeout: Duration) -> ServiceConfig {
+    ServiceConfig {
+        backend: BackendConfig {
+            server_url: "https://198.51.100.10".parse().unwrap(),
+            trusted_ca: None,
+            insecure_loopback: false,
+            signing_public_key: signing_public_key(),
+            signing_key_id: "test-key".to_owned(),
+        },
+        platform: Platform::current().unwrap(),
+        simulation,
+        provisioning_timeout,
+        poll_interval: Duration::from_millis(10),
+        monitor_interval: Duration::from_millis(25),
+        renewal_margin: Duration::from_secs(2),
     }
 }
 

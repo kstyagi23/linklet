@@ -762,6 +762,155 @@ mod tests {
         assert_eq!(status.reachability, "unchecked");
     }
 
+    fn diagnostics_fixture() -> serde_json::Value {
+        let plan_id = Uuid::from_u128(101).to_string();
+        let vpn_id = "abababab-abab-4bab-8bab-abababababab";
+        json!({
+            "status": {
+                "schema_version": 1, "state": "connected", "simulation": false,
+                "authenticated": true, "device": null, "selected_configurations": [],
+                "plan_id": plan_id, "revision": 1,
+                "expires_at": (Utc::now() + chrono::Duration::seconds(60)).to_rfc3339(),
+                "reachability": "unchecked", "error": null, "operation_pending": false
+            },
+            "peers": [{"vpn_id": vpn_id, "last_handshake_at": null,
+                "rx_bytes": u64::MAX, "tx_bytes": 0}],
+            "native_verified": false,
+            "traffic": {
+                "schema_version": 1, "plan_id": plan_id,
+                "counter_epoch": Uuid::new_v4().to_string(),
+                "sampled_at": Utc::now().to_rfc3339(),
+                "sample_tick_ms": 9_007_199_254_740_991u64,
+                "peers": [{"vpn_id": vpn_id, "last_handshake_at": null,
+                    "rx_bytes": "18446744073709551615", "tx_bytes": "9007199254740992"}]
+            }
+        })
+    }
+
+    #[test]
+    fn traffic_dto_preserves_u64_strings_and_recursively_filters_secret_fields() {
+        let mut value = diagnostics_fixture();
+        value["private_key"] = json!("should-never-cross");
+        value["status"]["access_token"] = json!("should-never-cross");
+        value["peers"][0]["public_key"] = json!("should-never-cross");
+        value["traffic"]["signed_plan"] = json!({"private_key": "should-never-cross"});
+        value["traffic"]["raw_transfer"] = json!("should-never-cross");
+        value["traffic"]["peers"][0]["server_public_key"] = json!("should-never-cross");
+        value["traffic"]["peers"][0]["ipc_token"] = json!("should-never-cross");
+        let mut diagnostics: PublicDiagnostics = serde_json::from_value(value).unwrap();
+        diagnostics.validate().unwrap();
+        let serialized = serde_json::to_string(&diagnostics).unwrap();
+        for forbidden in [
+            "should-never-cross", "private_key", "public_key", "access_token",
+            "signed_plan", "raw_transfer", "server_public_key", "ipc_token",
+        ] {
+            assert!(!serialized.contains(forbidden), "{forbidden}");
+        }
+        let public = serde_json::to_value(&diagnostics).unwrap();
+        assert_eq!(public["traffic"]["peers"][0]["rx_bytes"], "18446744073709551615");
+        assert_eq!(public["traffic"]["peers"][0]["tx_bytes"], "9007199254740992");
+        assert_eq!(public["traffic"]["peers"][0]["last_handshake_at"], serde_json::Value::Null);
+        assert_eq!(public["traffic"].as_object().unwrap().len(), 6);
+        assert_eq!(public["traffic"]["peers"][0].as_object().unwrap().len(), 4);
+        assert!(!diagnostics.native_verified);
+    }
+
+    #[test]
+    fn simulation_discards_even_hostile_traffic_before_deserialization() {
+        for payload in [
+            diagnostics_fixture()["traffic"].clone(),
+            json!("should-never-cross"),
+            json!({"private_key": "should-never-cross", "schema_version": 999}),
+        ] {
+            let mut value = diagnostics_fixture();
+            value["status"]["simulation"] = json!(true);
+            value["native_verified"] = json!(true);
+            value["traffic"] = payload;
+            let mut diagnostics: PublicDiagnostics = serde_json::from_value(value).unwrap();
+            diagnostics.validate().unwrap();
+            assert!(diagnostics.traffic.is_none());
+            assert!(!diagnostics.native_verified);
+            assert!(matches!(diagnostics.status.state, ConnectionState::Disconnected));
+            assert_eq!(serde_json::to_value(&diagnostics).unwrap()["traffic"], serde_json::Value::Null);
+            assert!(!serde_json::to_string(&diagnostics).unwrap().contains("should-never-cross"));
+        }
+    }
+
+    #[test]
+    fn traffic_requires_consistent_plan_unique_bounded_rows_safe_tick_and_valid_totals() {
+        for case in 0..14 {
+            let mut value = diagnostics_fixture();
+            match case {
+                0 => value["traffic"]["schema_version"] = json!(2),
+                1 => value["traffic"]["plan_id"] = json!(Uuid::from_u128(102).to_string()),
+                2 => value["traffic"]["counter_epoch"] = json!("should-never-cross"),
+                3 => value["traffic"]["sample_tick_ms"] = json!(9_007_199_254_740_992u64),
+                4 => value["traffic"]["sample_tick_ms"] = json!(-1),
+                5 => value["traffic"]["sample_tick_ms"] = json!(1.0),
+                6 => value["traffic"]["peers"][0]["rx_bytes"] = json!(u64::MAX),
+                7 => value["traffic"]["peers"][0]["rx_bytes"] = json!("18446744073709551616"),
+                8 => value["traffic"]["peers"][0]["tx_bytes"] = json!("01"),
+                9 => {
+                    let mut duplicate = value["traffic"]["peers"][0].clone();
+                    duplicate["vpn_id"] = json!(duplicate["vpn_id"].as_str().unwrap().to_uppercase());
+                    value["traffic"]["peers"].as_array_mut().unwrap().push(duplicate);
+                }
+                10 => {
+                    let peer = value["traffic"]["peers"][0].clone();
+                    value["traffic"]["peers"] = serde_json::Value::Array((0..17).map(|id| {
+                        let mut row = peer.clone();
+                        row["vpn_id"] = json!(Uuid::from_u128(id).to_string());
+                        row
+                    }).collect());
+                }
+                11 => value["status"]["plan_id"] = serde_json::Value::Null,
+                12 => value["status"]["state"] = json!("disconnected"),
+                13 => value["traffic"]["peers"] = json!([]),
+                _ => unreachable!(),
+            }
+            let invalid = serde_json::from_value::<PublicDiagnostics>(value)
+                .map_or(true, |mut diagnostics| diagnostics.validate().is_err());
+            assert!(invalid, "case {case}");
+        }
+        for value in ["", "-1", "+1", "00", "1.0", "1e3", " 1", "1 ", "18446744073709551616"] {
+            assert!(check_traffic_total(value).is_err(), "{value}");
+        }
+        for value in ["0", "9007199254740992", "18446744073709551615"] {
+            check_traffic_total(value).unwrap();
+        }
+    }
+
+    #[test]
+    fn traffic_dates_are_utc_bounded_rfc3339_and_fresh_with_nullable_handshakes() {
+        for time in [
+            "2026-11-28T09:00:00Z", "2026-11-28T09:00:00.123456789+00:00",
+        ] {
+            check_traffic_time(time).unwrap();
+        }
+        for time in [
+            "2026-11-28T09:00:00+01:00", "2026-11-28T09:00:00-00:00",
+            "2026-11-28t09:00:00Z", "2026-11-28T09:00:00z",
+            "2026-11-28T09:00:00.1234567890Z", "2026-11-28T09:00:00.Z",
+            "2026-02-30T09:00:00Z", "1969-12-31T23:59:59Z",
+            "2016-12-31T23:59:60Z", "should-never-cross",
+        ] {
+            assert!(check_traffic_time(time).is_err(), "{time}");
+        }
+        for case in 0..5 {
+            let mut value = diagnostics_fixture();
+            match case {
+                0 => value["traffic"]["sampled_at"] = json!((Utc::now() - chrono::Duration::seconds(31)).to_rfc3339()),
+                1 => value["traffic"]["sampled_at"] = json!((Utc::now() + chrono::Duration::seconds(6)).to_rfc3339()),
+                2 => value["traffic"]["peers"][0]["last_handshake_at"] = json!((Utc::now() + chrono::Duration::seconds(6)).to_rfc3339()),
+                3 => value["status"]["expires_at"] = json!((Utc::now() - chrono::Duration::seconds(1)).to_rfc3339()),
+                4 => value["status"]["expires_at"] = serde_json::Value::Null,
+                _ => unreachable!(),
+            }
+            let mut diagnostics: PublicDiagnostics = serde_json::from_value(value).unwrap();
+            assert!(diagnostics.validate().is_err(), "case {case}");
+        }
+    }
+
     async fn tls_server(host: &str) -> (String, String, tokio::task::JoinHandle<bool>) {
         use std::sync::Arc;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

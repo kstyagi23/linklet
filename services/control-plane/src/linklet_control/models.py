@@ -284,6 +284,7 @@ class VPN(Tenant, Base):
         UniqueConstraint("organization_id", "worker_id", "listen_port"),
         UniqueConstraint("organization_id", "server_address"),
         UniqueConstraint("organization_id", "server_public_key"),
+        Index("uq_vpn_launcher_worker", "id", "worker_id", "organization_id", unique=True),
         CheckConstraint("listen_port BETWEEN 1 AND 65535"),
     )
 
@@ -464,4 +465,47 @@ class AuditEvent(Tenant, Base):
             ["memberships.user_id", "memberships.organization_id"],
             name="fk_audit_actor_membership",
         ),
+    )
+
+
+class LauncherRegistry(Base):
+    __tablename__ = "launcher_registry"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    lock_version: Mapped[int] = mapped_column(Integer, default=0)
+    __table_args__ = (CheckConstraint("id = 1", name="ck_launcher_registry_singleton"),)
+
+
+class LauncherDefaultAdmin(Base):
+    __tablename__ = "launcher_default_admins"
+    organization_id: Mapped[str] = mapped_column(String(36), ForeignKey("organizations.id"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"))
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+    mfa_setup_file: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id", "organization_id"],
+            ["memberships.user_id", "memberships.organization_id"],
+            name="fk_launcher_admin_membership",
+        ),
+    )
+
+
+class LauncherWorker(Tenant, Base):
+    __tablename__ = "launcher_workers"
+    instance_id: Mapped[str] = mapped_column(String(36), unique=True)
+    name: Mapped[str] = mapped_column(String(80))
+    worker_id: Mapped[str | None] = mapped_column(String(36), unique=True)
+    vpn_id: Mapped[str | None] = mapped_column(String(36), unique=True)
+    registration_token_id: Mapped[str | None] = mapped_column(String(36), unique=True)
+    __table_args__ = (
+        tenant_key(),
+        tenant_reference("worker_id", "workers"),
+        tenant_reference("registration_token_id", "worker_registration_tokens"),
+        ForeignKeyConstraint(
+            ["vpn_id", "worker_id", "organization_id"],
+            ["vpns.id", "vpns.worker_id", "vpns.organization_id"],
+            name="fk_launcher_gateway_worker",
+        ),
+        CheckConstraint("vpn_id IS NULL OR worker_id IS NOT NULL", name="ck_launcher_gateway_requires_worker"),
     )
