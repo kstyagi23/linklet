@@ -19,8 +19,17 @@ from .db import lock_organization
 from .errors import Problem
 from .launcher_files import validate_mfa_output, write_mfa_output
 from .models import (
-    AuthSession, LauncherDefaultAdmin, LauncherRegistry, LauncherWorker, Membership,
-    Organization, User, VPN, Worker, WorkerCredential, WorkerRegistrationToken,
+    VPN,
+    AuthSession,
+    LauncherDefaultAdmin,
+    LauncherRegistry,
+    LauncherWorker,
+    Membership,
+    Organization,
+    User,
+    Worker,
+    WorkerCredential,
+    WorkerRegistrationToken,
 )
 from .planner import invalidate_plans, reconcile_workers
 from .records import audit, tenant_object
@@ -309,14 +318,16 @@ def _worker_public(session, organization_id, instance_id, marker):
     pending = marker is not None and worker is None
     status = "not_configured" if marker is None else "enrollment_pending" if pending else worker.status
     control = status
+    connected = False
     if worker is not None:
         credentials = list(session.scalars(select(WorkerCredential).where(WorkerCredential.organization_id == organization_id, WorkerCredential.worker_id == worker.id, WorkerCredential.status.in_(["active", "pending"]), WorkerCredential.revoked_at.is_(None), WorkerCredential.expires_at > time.time())))
         control = "worker_revoked" if worker.status == "revoked" else "credential_expired" if not credentials else "worker_error" if worker.error_code else "gateway_not_configured" if vpn is None else "awaiting_applied" if worker.applied_revision < worker.desired_revision else "applied"
+        connected = bool(worker.status == "active" and credentials and worker.last_seen_at is not None and worker.last_seen_at + 60 > time.time())
     elif marker and marker.registration_token_id:
         token = tenant_object(session, WorkerRegistrationToken, marker.registration_token_id, organization_id)
         if token.expires_at <= time.time() or token.consumed_at is not None:
             control = "enrollment_token_expired"
-    return {"organization_id": organization_id, "instance_id": str(instance_id), "worker_id": worker.id if worker else None, "vpn_id": vpn.id if vpn else None, "name": vpn.name if vpn else marker.name if marker else None, "status": status, "control_status": control, "enrollment_pending": pending, "desired_revision": worker.desired_revision if worker else 0, "applied_revision": worker.applied_revision if worker else 0, "public_key_ready": bool(vpn and vpn.public_key_confirmed and vpn.server_public_key and worker.status == "active"), "server_public_key": vpn.server_public_key if vpn else None, "endpoint": vpn.endpoint if vpn else None, "interface_name": vpn.interface_name if vpn else None, "listen_port": vpn.listen_port if vpn else None, "server_address": vpn.server_address if vpn else None, "error_code": worker.error_code if worker else None, "last_seen_at": timestamp(worker.last_seen_at) if worker and worker.last_seen_at is not None else None, "reachability": "unchecked"}
+    return {"organization_id": organization_id, "instance_id": str(instance_id), "worker_id": worker.id if worker else None, "vpn_id": vpn.id if vpn else None, "name": vpn.name if vpn else marker.name if marker else None, "status": status, "control_status": control, "control_connected": connected, "enrollment_pending": pending, "desired_revision": worker.desired_revision if worker else 0, "applied_revision": worker.applied_revision if worker else 0, "public_key_ready": bool(vpn and vpn.public_key_confirmed and vpn.server_public_key and worker.status == "active"), "server_public_key": vpn.server_public_key if vpn else None, "endpoint": vpn.endpoint if vpn else None, "interface_name": vpn.interface_name if vpn else None, "listen_port": vpn.listen_port if vpn else None, "server_address": vpn.server_address if vpn else None, "error_code": worker.error_code if worker else None, "last_seen_at": timestamp(worker.last_seen_at) if worker and worker.last_seen_at is not None else None, "reachability": "unchecked"}
 
 
 def launcher_worker_status(settings: Settings, selection: LauncherSelection) -> dict:

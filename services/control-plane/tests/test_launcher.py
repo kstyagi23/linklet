@@ -1,36 +1,51 @@
 import json
 import os
-import time
 from pathlib import Path
 from uuid import uuid4
 
 import aiohttp
 import pytest
-from alembic import command
-from pydantic import ValidationError
+from conftest import PASSWORD, acknowledge, csr, seed_user
 from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import IntegrityError
+from test_cli_settings import environment, executable, execute
+from test_planner import select_plan
 
-from conftest import PASSWORD, csr, seed_user
+from alembic import command
 from linklet_control.cli import bootstrap, migrate
 from linklet_control.crypto import initialize_secrets, password_matches
 from linklet_control.db import migration_config
 from linklet_control.errors import Problem
 from linklet_control.launcher import (
-    LauncherAdminInput, LauncherGatewayInput, LauncherSelection, LauncherWorkerInput,
-    launcher_admin, launcher_input, launcher_status, launcher_worker_gateway,
-    launcher_worker_status, launcher_worker_token,
+    LauncherAdminInput,
+    LauncherGatewayInput,
+    LauncherSelection,
+    LauncherWorkerInput,
+    launcher_admin,
+    launcher_status,
+    launcher_worker_gateway,
+    launcher_worker_status,
+    launcher_worker_token,
 )
 from linklet_control.models import (
-    AuditEvent, AuthSession, Configuration, ConnectionPlan, Device, Grant,
-    LauncherDefaultAdmin, LauncherRegistry, LauncherWorker, Membership,
-    Organization, Resource, User, VPN, Worker, WorkerCredential, WorkerRegistrationToken,
+    VPN,
+    AuditEvent,
+    Configuration,
+    ConnectionPlan,
+    Device,
+    Grant,
+    LauncherDefaultAdmin,
+    LauncherRegistry,
+    LauncherWorker,
+    Membership,
+    Organization,
+    Resource,
+    User,
+    WorkerCredential,
+    WorkerRegistrationToken,
 )
 from linklet_control.runtime import Runtime
 from linklet_control.settings import Settings
-from test_cli_settings import environment, executable, execute
-from test_planner import select_plan
-from conftest import acknowledge
 
 
 @pytest.fixture

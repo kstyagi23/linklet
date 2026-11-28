@@ -40,6 +40,11 @@ function counterString(value: string | number | null) {
   return formatTrafficBytes(value) === 'Not measured' ? null : String(value);
 }
 
+function recent(timestamp: string | undefined, now: number) {
+  const age = now - Date.parse(timestamp ?? '');
+  return age >= -5000 && age <= 30000;
+}
+
 type Telemetry = { context: Status; sample: TrafficSample | null; previous: TrafficSample | null; peers: DiagnosticsData['peers']; receivedAt: number };
 
 export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {}) {
@@ -118,7 +123,7 @@ export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {})
       }
       acceptStatus(data.status); setServiceError('');
       const receivedAt = Date.now();
-      const sample = validTrafficSample(data.traffic, data.status) ? { ...data.traffic, received_at: new Date(receivedAt).toISOString() } : null;
+      const sample = validTrafficSample(data.traffic, data.status) ? { ...data.traffic, received_at: data.traffic.received_at ?? new Date(receivedAt).toISOString() } : null;
       setTelemetry(previous => ({ context: data.status, sample, previous: sample && sameTrafficContext(previous?.context ?? null, data.status) ? previous?.sample ?? null : null, peers: data.peers, receivedAt }));
       setClock(receivedAt);
       setTelemetryError(data.traffic && !sample ? 'Traffic sample could not be validated. Rates are not measured.' : '');
@@ -251,9 +256,10 @@ export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {})
   const trafficEnabled = bridge.available && !simulation && authenticated && deviceStatus === 'approved';
   const currentTelemetry = trafficEnabled && sameTrafficContext(telemetry?.context ?? null, status) ? telemetry : null;
   const sample = currentTelemetry?.sample ?? null;
-  const fresh = !!sample && visible && !telemetryError && !serviceError && clock - Date.parse(sample.sampled_at) >= -5000
-    && clock - Date.parse(sample.sampled_at) <= 30000 && clock >= currentTelemetry!.receivedAt && clock - currentTelemetry!.receivedAt <= 30000;
-  const rates = sample ? trafficRates(currentTelemetry?.previous ?? null, sample) : new Map();
+  const fresh = !!sample && visible && !telemetryError && !serviceError && recent(sample.sampled_at, clock) && recent(sample.received_at, clock)
+    && clock >= currentTelemetry!.receivedAt && clock - currentTelemetry!.receivedAt <= 30000;
+  const previousSample = currentTelemetry?.previous ?? null;
+  const rates = sample ? trafficRates(previousSample && recent(previousSample.sampled_at, clock) && recent(previousSample.received_at, clock) ? previousSample : null, sample) : new Map();
   const flowNodes: FlowNode[] = [];
   const flowLinks: FlowLink[] = [];
   if (trafficEnabled) {

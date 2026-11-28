@@ -2,6 +2,8 @@
 
 import importlib.util
 import json
+import socket
+import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -9,6 +11,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
+from linklet_control.crypto import initialize_secrets
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -131,3 +134,28 @@ def test_proxy_rejects_arbitrary_insecure_upstream(tmp_path):
     (tmp_path / "index.html").write_text("Linklet", encoding="utf-8")
     with pytest.raises(ValueError):
         module().handler_type(tmp_path, "http://untrusted.example.com", None)
+
+
+def test_stalled_tls_handshake_does_not_block_other_dashboard_clients(tmp_path):
+    root = tmp_path / "web"
+    root.mkdir()
+    (root / "index.html").write_text("Linklet TLS", encoding="utf-8")
+    secrets = tmp_path / "keys"
+    initialize_secrets(secrets)
+    server_module = module()
+    server = server_module.DashboardServer(
+        ("127.0.0.1", 0), server_module.handler_type(root, "http://127.0.0.1:1", None)
+    )
+    server.tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.tls_context.load_cert_chain(secrets / "listener.pem", secrets / "listener-key.pem")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with socket.create_connection(("127.0.0.1", server.server_port), timeout=2):
+            context = ssl.create_default_context(cafile=str(secrets / "ca.pem"))
+            with urlopen(f"https://127.0.0.1:{server.server_port}/", context=context, timeout=2) as response:
+                assert response.read() == b"Linklet TLS"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)

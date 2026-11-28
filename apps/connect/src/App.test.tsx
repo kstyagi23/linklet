@@ -252,6 +252,16 @@ describe('Connect passive measured traffic', () => {
     expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
   });
 
+  it('does not refresh stale reported receipt times merely by receiving the sample again', async () => {
+    const diagnostics = vi.fn().mockImplementationOnce(async () => snapshot(measuredSample(4000)))
+      .mockImplementationOnce(async () => snapshot({ ...measuredSample(8000, '8192', '4096'), received_at: new Date(Date.now() - 31000).toISOString() }));
+    await mount(bridge({ diagnostics }, connectedStatus)); await advance(8000);
+    const flow = screen.getByRole('region', { name: 'Live network flow' });
+    expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
+    expect(flow).toHaveTextContent('Traffic sample is stale');
+    expect(flow.querySelector('.live-flow-totals')).toHaveTextContent('Not measured');
+  });
+
   it('keeps telemetry failures separate from native status and backs off diagnostics reads', async () => {
     const diagnostics = vi.fn().mockRejectedValueOnce(new Error('Native traffic sampling failed.'))
       .mockImplementationOnce(async () => snapshot(measuredSample(12000)));

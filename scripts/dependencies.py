@@ -9,7 +9,6 @@ from __future__ import annotations
 import ast
 import base64
 import hashlib
-import importlib.metadata
 import io
 import json
 import os
@@ -136,8 +135,8 @@ def _run(
         )
         if result.returncode == 0:
             return result
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001 - custom runners may embed credentials in arbitrary errors
+        result = None
     if optional:
         return None
     raise DependencyError(f"{stage} failed. Check tool availability and permissions, then retry.")
@@ -187,7 +186,7 @@ def _select_python(options: dict, runner: Runner, root: Path, env: dict) -> tupl
                 "CONDA_PREFIX is not a valid Conda environment with Python. Activate the intended "
                 "environment, or explicitly use --ignore-conda; it will not be silently ignored."
             )
-        command = [str(options.get("python") or executable)]
+        command = [str(executable if options.get("python") is None else options["python"])]
         report = _probe_python(command, runner, root, env)
         if not report or not _same_path(report["prefix"], prefix):
             raise DependencyError(
@@ -218,8 +217,8 @@ def _select_python(options: dict, runner: Runner, root: Path, env: dict) -> tupl
             if key.startswith("CONDA_") or key == "_CE_CONDA" or key == "_CE_M":
                 env.pop(key)
     override = options.get("python")
-    commands = [[str(override)]] if override else [[sys.executable]]
-    if not override:
+    commands = [[str(override)]] if override is not None else [[sys.executable]]
+    if override is None:
         commands.extend([[path] for name in ("python3", "python", "python3.11", "python3.12")
                          if (path := _which(name, env))])
         if launcher := _which("py", env):
@@ -228,7 +227,7 @@ def _select_python(options: dict, runner: Runner, root: Path, env: dict) -> tupl
         report = _probe_python(command, runner, root, env)
         if report and tuple(report["version"][:2]) >= MIN_PYTHON:
             return report, False
-    if override:
+    if override is not None:
         raise DependencyError("Explicit --python must identify a working Python >=3.11 interpreter.")
     if _read_only(options):
         raise DependencyError("Python >=3.11 is missing; read-only mode cannot install it.")
@@ -351,9 +350,6 @@ def _private_dir(path: Path, root: Path) -> None:
         path.relative_to(base)
     except ValueError:
         raise DependencyError("Tool installations must stay inside the project's .linklet/tools directory.") from None
-    for parent in (root / ".linklet", base, *path.relative_to(base).parents):
-        if parent.is_absolute() and parent.is_symlink():
-            raise DependencyError("Project tool directories must not be symlinks.")
     current = root
     for part in path.relative_to(root).parts:
         current /= part
@@ -497,6 +493,8 @@ def _prepare_python(base: dict, active: bool, project: Path, uv: list[str], tool
     prefix = Path(base["prefix"]) if active else project / ".venv"
     python = base["executable"] if active else str(_python_at(prefix) or "")
     if not active:
+        if prefix.is_symlink():
+            raise DependencyError("The project .venv must not redirect installation into an unrelated environment.")
         env["UV_PROJECT_ENVIRONMENT"] = str(prefix)
         env.pop("VIRTUAL_ENV", None)
         if (prefix / "conda-meta").exists():
@@ -559,7 +557,7 @@ def _download(url: str, destination: Path | None = None, *, limit: int = 512_000
                 return b"" if destination else output.getvalue()
     except DependencyError:
         raise
-    except Exception:
+    except Exception:  # noqa: BLE001 - never disclose network exception URLs/credentials
         raise DependencyError("Official dependency download failed; check verified HTTPS connectivity.") from None
 
 
@@ -734,7 +732,8 @@ def _npm_platform_matches(record: dict) -> bool:
     os_name = {"Windows": "win32", "Darwin": "darwin", "Linux": "linux"}.get(platform.system())
     arch = _node_platform()[1]
     arch = "ia32" if arch == "x86" else "arm" if arch == "armv7l" else "ppc64" if arch == "ppc64le" else arch
-    for key, current in (("os", os_name), ("cpu", arch)):
+    libc = "musl" if platform.libc_ver()[0] == "musl" else "glibc"
+    for key, current in (("os", os_name), ("cpu", arch), ("libc", libc)):
         restrictions = record.get(key, [])
         positives = [value for value in restrictions if not value.startswith("!")]
         if "!" + current in restrictions or (positives and current not in positives):
@@ -787,12 +786,21 @@ def _trusted_esbuild_install(lock: dict, root: Path) -> Path:
         if hashlib.new(algorithm, archive).digest() != expected_hash:
             raise DependencyError("The esbuild repair artifact failed the committed lock's integrity check.")
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-            entry = tar.getmember("package/install.js")
-            if not entry.isfile() or entry.size > 2_000_000:
-                raise ValueError
-            trusted = tar.extractfile(entry)
-            if trusted is None or trusted.read() != script.read_bytes():
-                raise ValueError
+            for name in ("install.js", "package.json"):
+                entry = tar.getmember("package/" + name)
+                if not entry.isfile() or entry.size > 2_000_000:
+                    raise ValueError
+                trusted = tar.extractfile(entry)
+                if trusted is None or trusted.read() != (directory / name).read_bytes():
+                    raise ValueError
+        os_name, arch, _ = _node_platform()
+        os_name = "win32" if os_name == "win" else os_name
+        arch = "ia32" if arch == "x86" else "arm" if arch == "armv7l" else "ppc64" if arch == "ppc64le" else arch
+        binary_package = f"node_modules/@esbuild/{os_name}-{arch}"
+        binary_record = lock["packages"][binary_package]
+        binary = root / binary_package / ("esbuild.exe" if os_name == "win32" else "bin/esbuild")
+        if binary_record["version"] != version or not binary.is_file() or binary.is_symlink():
+            raise DependencyError("Install the locked optional esbuild platform binary before repair; fallback lifecycle downloads are forbidden.")
         return script
     except DependencyError:
         raise
@@ -810,6 +818,12 @@ def _prepare_dashboard(node: str, npm: str, tool_dir: Path, options: dict,
     for key in ("dependencies", "devDependencies"):
         if package.get(key, {}) != lock["packages"][""].get(key, {}):
             raise DependencyError("package.json and its committed lock disagree; update the lock explicitly.")
+    for key, record in lock["packages"].items():
+        if key and not key.startswith("node_modules/"):
+            workspace = json.loads((root / key / "package.json").read_text(encoding="utf-8"))
+            for group in ("dependencies", "devDependencies", "optionalDependencies"):
+                if workspace.get(group, {}) != record.get(group, {}):
+                    raise DependencyError("A workspace package.json and the committed npm lock disagree; update the lock explicitly.")
     for key, record in lock["packages"].items():
         if key.startswith("node_modules/") and not record.get("link"):
             parsed = urllib.parse.urlsplit(record.get("resolved", ""))
@@ -1036,6 +1050,7 @@ def prepare_dependencies(options: dict, runner: Runner = subprocess.run) -> dict
         tool_dir = Path(options.get("tool_dir") or root / ".linklet" / "tools")
         if not tool_dir.is_absolute():
             tool_dir = root / tool_dir
+        tool_dir = Path(os.path.abspath(tool_dir))
         if not tool_dir.is_relative_to(root / ".linklet" / "tools") or any(
             parent.is_symlink() for parent in (tool_dir, *tool_dir.parents) if parent.is_relative_to(root)
         ):
@@ -1068,5 +1083,5 @@ def prepare_dependencies(options: dict, runner: Runner = subprocess.run) -> dict
                 "conda_active": active, "environment_prefix": prefix}
     except DependencyError:
         raise
-    except Exception:
+    except Exception:  # noqa: BLE001 - sanitize filesystem/parser/custom-runner failures
         raise DependencyError("Dependency preparation failed; check the committed dependency metadata and private tool paths.") from None

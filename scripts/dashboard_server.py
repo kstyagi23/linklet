@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
-from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 MAX_REQUEST = 64 * 1024
 MAX_RESPONSE = 8 * 1024 * 1024
@@ -26,6 +26,11 @@ HOP_HEADERS = {
     "transfer-encoding",
     "upgrade",
 }
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        return None
 
 
 class DashboardServer(ThreadingHTTPServer):
@@ -82,7 +87,7 @@ def handler_type(root: Path, backend: str, context: ssl.SSLContext | None):
     root = root.resolve(strict=True)
     if not (root / "index.html").is_file():
         raise ValueError("Build Linklet Console before serving it")
-    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context))
+    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context), NoRedirect())
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
