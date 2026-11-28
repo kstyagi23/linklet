@@ -27,5 +27,12 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
       timeout: 60_000,
     },
+    ...(process.env.LINKLET_CONNECT_PREVIEW_URL === 'http://127.0.0.1:1421' ? [{
+      command: 'npm run dev --workspace @linklet/connect -- --port 1421',
+      url: 'http://127.0.0.1:1421',
+      env: { VITE_CONNECT_PREVIEW: 'true' },
+      reuseExistingServer: !process.env.CI,
+      timeout: 60_000,
+    }] : []),
   ],
 });
