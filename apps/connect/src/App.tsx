@@ -144,7 +144,7 @@ export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {})
     </header>
     {simulation && <div className="preview-banner" role="status"><Icon name="warning" />{bridge.preview ? 'Explicit development preview. Fixtures only; no daemon, credentials, tunnel, or native networking.' : 'The service is using a simulation adapter. No real tunnel has been activated.'}</div>}
     <main className="connect-layout">
-      <section className="connection-panel" aria-label="Connection and account">
+      <section className={`connection-panel ${status && (!authenticated || !status.device) ? 'connection-panel-onboarding' : ''}`} aria-label="Connection and account" tabIndex={0}>
         <div className={`connection-overview ${!bridge.available || serviceError ? 'connection-unavailable' : simulation ? 'connection-simulation' : `connection-${state?.tone ?? 'neutral'}`}`}>
           <div className="connection-heading"><div className="connection-kicker"><span className="eyebrow">Your Connection</span><span className="connection-signal" aria-hidden="true" /></div><h1>{stateLabel}</h1><p>{!bridge.available ? 'This browser cannot access the privileged background service. Use the installed desktop application.' : serviceError ? serviceError : simulation ? 'You can inspect selection behavior here. No connected state or latency is fabricated.' : state?.description ?? 'The desktop bridge is checking the independent background service.'}</p></div>
           <figure className="connection-illustration"><MeshIllustration className="connect-mesh" /><figcaption><span>Architectural illustration</span><span>Not live topology</span></figcaption></figure>
@@ -172,7 +172,7 @@ export function App({ bridge: providedBridge }: { bridge?: ConnectBridge } = {})
       </section>
       <section className="catalog-panel" aria-label="Authorized network catalog">
         <div className="catalog-heading"><div><span className="eyebrow">Deliberate Access</span><h2>Your Networks</h2><p>Select the resources you need. Changes apply as one complete candidate.</p></div><span className="catalog-mark mono" aria-hidden="true">LL / 02</span></div>
-        <div className="catalog-scroll">
+        <div className="catalog-scroll" role="region" aria-label="Network configurations" tabIndex={0}>
           {authenticated && deviceStatus === 'approved' && ((actionError && !localError) || status?.error) && <div className="catalog-feedback"><Notice tone="error" title="Operation Not Confirmed">{!localError && actionError ? actionError : status?.error ? publicErrorMessage(status.error) : ''}</Notice>{serverConflicts.length > 0 && <div className="conflict-routes">{serverConflicts.map((route, index) => <code key={`${index}-${route}`}>{route}</code>)}</div>}</div>}
           {notice && <div className="catalog-feedback"><Notice tone="success">{notice}</Notice></div>}
           {catalogError && <div className="catalog-feedback"><Notice tone="error">{catalogError}</Notice></div>}

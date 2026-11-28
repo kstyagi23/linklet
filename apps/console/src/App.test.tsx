@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { ControlPlaneClient } from './api';
+import { Overview } from './Overview';
 import type { Entity, Identity, Role } from './types';
 
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
@@ -34,6 +35,21 @@ async function signIn() {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('presents reported overview counts without treating the access illustration as live topology', async () => {
+  const onNavigate = vi.fn();
+  render(<Overview overview={{ counts: { users: 24, devices: 18, workers: 3, vpns: 4, configurations: 7, resources: 12 }, pending_memberships: 2, pending_devices: 1, workers_pending: 1, plans_pending: 3 }} workers={[]} refreshedAt={null} onNavigate={onNavigate} />);
+  const signals = screen.getByLabelText('Control-plane summary');
+  expect(signals).toHaveTextContent(/Workers awaiting revision\s*1/);
+  expect(signals).toHaveTextContent(/Connection plans pending\s*3/);
+  expect(screen.getByText('Unmeasured')).toBeInTheDocument();
+  expect(screen.getByText(/not a live network topology/)).toBeInTheDocument();
+  expect(screen.getByLabelText('Illustrated access model').querySelector('svg.mesh-illustration')).toHaveAttribute('aria-hidden', 'true');
+  await userEvent.click(screen.getByRole('button', { name: /People.*24/ }));
+  expect(onNavigate).toHaveBeenCalledWith('users');
+  await userEvent.click(screen.getByRole('button', { name: /Device requests/ }));
+  expect(onNavigate).toHaveBeenLastCalledWith('devices');
+});
 
 describe('Console identity and authorization', () => {
   it('starts with empty credentials and validates accessible login errors without making a request', async () => {

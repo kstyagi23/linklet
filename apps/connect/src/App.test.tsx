@@ -25,6 +25,14 @@ describe('Connect trust and selection', () => {
     expect(screen.queryByRole('button', { name: 'Connect selection' })).not.toBeInTheDocument();
   });
 
+  it('labels the architectural centerpiece as illustration rather than reported topology', () => {
+    const { container } = render(<App bridge={bridge({ available: false })} />);
+    expect(screen.getByText('Architectural illustration')).toBeInTheDocument();
+    expect(screen.getByText('Not live topology')).toBeInTheDocument();
+    expect(container.querySelector('figure svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  });
+
   it('validates login and never exposes service tokens, keys, or raw plans', async () => {
     const login = vi.fn().mockRejectedValue(new BridgeError('invalid_credentials'));
     const native = bridge({ login }, { ...status, authenticated: false, device: null, ...{ access_token: 'forbidden-token', private_key: 'forbidden-key', signed_plan: 'forbidden-plan' } });
@@ -67,6 +75,23 @@ describe('Connect trust and selection', () => {
     expect(await screen.findByRole('heading', { name: 'Provisioning' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Connected' })).not.toBeInTheDocument();
     expect(screen.getByText('Applied configurations').nextElementSibling).toHaveTextContent('0');
+  });
+
+  it('keeps keyboard checkbox edits draft-only and Reset restores the complete applied selection', async () => {
+    const native = bridge({}, { ...status, selected_configurations: ['configuration-one'] });
+    render(<App bridge={native} />); const user = userEvent.setup();
+    const research = await screen.findByRole('checkbox', { name: 'Research tools in Research' });
+    const operations = screen.getByRole('checkbox', { name: 'Operations tools in Operations' });
+    expect(research).toBeChecked(); expect(operations).not.toBeChecked();
+    operations.focus(); await user.keyboard('[Space]');
+    expect(operations).toHaveFocus(); expect(operations).toBeChecked();
+    expect(screen.getByText('Unapplied changes')).toBeInTheDocument();
+    expect(native.select).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(research).toBeChecked(); expect(operations).not.toBeChecked();
+    expect(screen.getByText('Matches applied selection')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled();
+    expect(native.select).not.toHaveBeenCalled(); expect(native.disconnect).not.toHaveBeenCalled();
   });
 
   it('blocks cross-VPN overlapping destinations but allows same-VPN merged profiles', async () => {
