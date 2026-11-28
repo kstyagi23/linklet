@@ -90,12 +90,18 @@ def parser():
         "--organization-id",
         help="Select organization explicitly when more than one exists",
     )
-    result.add_argument("--organization-name", help="Name for a new organization or explicit managed-organization update")
+    result.add_argument(
+        "--organization-name",
+        help="Name for a new organization or explicit managed-organization update",
+    )
     result.add_argument(
         "--default-admin-email",
         help="Create/update only the managed default owner; preserve unrelated accounts",
     )
-    result.add_argument("--default-admin-name", help="Name for a new owner or explicit managed-owner update")
+    result.add_argument(
+        "--default-admin-name",
+        help="Name for a new owner or explicit managed-owner update",
+    )
     passwords = result.add_mutually_exclusive_group()
     passwords.add_argument(
         "--default-admin-password",
@@ -677,7 +683,12 @@ def main() -> int:
             tool_dir=ROOT / ".linklet" / "tools",
         )
         dependency_options["secret_env_names"] = sorted(
-            SECRET_NAMES | ({args.default_admin_password_env} if args.default_admin_password_env else set())
+            SECRET_NAMES
+            | (
+                {args.default_admin_password_env}
+                if args.default_admin_password_env
+                else set()
+            )
         )
         dependencies = prepare_dependencies(dependency_options, run)
         python = dependencies["python"]
@@ -875,8 +886,12 @@ def main() -> int:
             if not args.tls_cert
             else None
         )
-        options.update(api_ca=api_ca, worker_ca=state / "ca.pem")
+        options.update(
+            api_ca=api_ca, api_certificate=certificate, worker_ca=state / "ca.pem"
+        )
         if not args.api_only:
+            from dependencies import npm_command
+
             build_env = {
                 name: value
                 for name, value in env.items()
@@ -885,7 +900,7 @@ def main() -> int:
             build_env["VITE_CONTROL_PLANE_URL"] = "/"
             built = run(
                 [
-                    dependencies["npm"],
+                    *npm_command(dependencies["node"], dependencies["npm"]),
                     "run",
                     "build",
                     "--workspace",
@@ -931,7 +946,11 @@ def main() -> int:
             args.startup_timeout,
         )
         if args.wg:
-            from local_worker import LocalWorkerError, prepare_local_worker, wait_local_worker
+            from local_worker import (
+                LocalWorkerError,
+                prepare_local_worker,
+                wait_local_worker,
+            )
 
             try:
                 worker = prepare_local_worker(options, env, python, run)

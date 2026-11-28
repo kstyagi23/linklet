@@ -349,3 +349,63 @@ fn cli_inspect_missing_managed_credentials_never_treats_inventory_as_fresh_enrol
         assert_eq!(std::fs::read(path.join(name)).unwrap(), original);
     }
 }
+
+#[test]
+fn cli_runtime_worker_url_rejects_http_credentials_and_suffixes_without_identity_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("node");
+    {
+        let store = ProtectedStore::open(&path).unwrap();
+        store
+            .write_json("identity.json", &inspection_credentials(false))
+            .unwrap();
+    }
+    let original = std::fs::read(path.join("identity.json")).unwrap();
+    for url in [
+        "http://127.0.0.1:9443",
+        "https://user:PUBLIC_TEST_URL_SECRET@localhost:9443",
+        "https://localhost:9443/worker",
+        "https://localhost:9443?private=PUBLIC_TEST_URL_SECRET",
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_linklet-node"))
+            .args(["run", "--dry-run", "--worker-url", url, "--state-dir"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!error.contains("PUBLIC_TEST_URL_SECRET"));
+        assert!(!error.contains("PRIVATE"));
+        assert!(!error.contains("BEGIN"));
+        assert_eq!(std::fs::read(path.join("identity.json")).unwrap(), original);
+    }
+}
+
+#[test]
+fn cli_runtime_https_override_never_resets_an_invalid_private_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("node");
+    {
+        let store = ProtectedStore::open(&path).unwrap();
+        let mut credentials = inspection_credentials(false);
+        credentials.private_key_pem = "PUBLIC_TEST_INVALID_PRIVATE_KEY".into();
+        store.write_json("identity.json", &credentials).unwrap();
+    }
+    let original = std::fs::read(path.join("identity.json")).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_linklet-node"))
+        .args([
+            "run",
+            "--dry-run",
+            "--worker-url",
+            "https://localhost:9443",
+            "--state-dir",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("PUBLIC_TEST_INVALID_PRIVATE_KEY"));
+    assert_eq!(std::fs::read(path.join("identity.json")).unwrap(), original);
+}

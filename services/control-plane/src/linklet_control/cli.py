@@ -17,16 +17,23 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from alembic import command
 
-from .api import create_app
 from .admin_policy import _InsecureBootstrap
 from .admin_policy import password_model as _bootstrap_model
+from .api import create_app
 from .crypto import PASSWORDS, KeyStore, initialize_secrets, write_secret
 from .db import migration_config
 from .errors import Problem
 from .launcher import (
-    LauncherAdminInput, LauncherGatewayInput, LauncherSelection, LauncherWorkerInput,
-    launcher_admin, launcher_input, launcher_status, launcher_worker_gateway,
-    launcher_worker_status, launcher_worker_token,
+    LauncherAdminInput,
+    LauncherGatewayInput,
+    LauncherSelection,
+    LauncherWorkerInput,
+    launcher_admin,
+    launcher_input,
+    launcher_status,
+    launcher_worker_gateway,
+    launcher_worker_status,
+    launcher_worker_token,
 )
 from .models import Membership, Organization, User
 from .records import audit
@@ -112,7 +119,17 @@ def bootstrap(
 
 class _SafeParser(argparse.ArgumentParser):
     def error(self, _message):
-        print(json.dumps({"error": {"code": "cli_arguments_invalid", "message": "Invalid or unsupported command arguments. Use --help; passwords are accepted only through the named environment variable or hidden prompt."}}), file=sys.stderr)
+        print(
+            json.dumps(
+                {
+                    "error": {
+                        "code": "cli_arguments_invalid",
+                        "message": "Invalid or unsupported command arguments. Use --help; passwords are accepted only through the named environment variable or hidden prompt.",
+                    }
+                }
+            ),
+            file=sys.stderr,
+        )
         raise SystemExit(2)
 
 
@@ -157,19 +174,30 @@ def parser() -> argparse.ArgumentParser:
         "export-worker-ca", help="Export only the public worker CA certificate"
     )
     ca_export.add_argument("--output", type=Path, required=True)
-    status = commands.add_parser("launcher-status", help="Read public offline launcher setup status")
+    status = commands.add_parser(
+        "launcher-status", help="Read public offline launcher setup status"
+    )
     status.add_argument("--organization-id", type=UUID)
     status.add_argument("--instance-id", type=UUID)
-    managed = commands.add_parser("launcher-admin", help="Create, adopt or explicitly update one managed default owner offline")
+    managed = commands.add_parser(
+        "launcher-admin",
+        help="Create, adopt or explicitly update one managed default owner offline",
+    )
     managed.add_argument("--email")
     managed.add_argument("--organization-id", type=UUID)
     managed.add_argument("--organization-name")
     managed.add_argument("--display-name")
     managed.add_argument("--enable-mfa", action="store_true")
     managed.add_argument("--mfa-output", type=Path)
-    token = commands.add_parser("launcher-worker-token", help="Issue a single-use local worker enrollment token offline")
-    gateway = commands.add_parser("launcher-worker-gateway", help="Manage only this launcher's owned local-worker gateway")
-    worker_status = commands.add_parser("launcher-worker-status", help="Read public local-worker ownership and control status")
+    token = commands.add_parser(
+        "launcher-worker-token", help="Issue a single-use local worker enrollment token offline"
+    )
+    gateway = commands.add_parser(
+        "launcher-worker-gateway", help="Manage only this launcher's owned local-worker gateway"
+    )
+    worker_status = commands.add_parser(
+        "launcher-worker-status", help="Read public local-worker ownership and control status"
+    )
     for subcommand in (token, gateway, worker_status):
         subcommand.add_argument("--organization-id", type=UUID, required=True)
         subcommand.add_argument("--instance-id", type=UUID, required=True)
@@ -280,28 +308,89 @@ def main() -> None:
                     output.write(public_ca)
             print(json.dumps({"status": "worker_ca_exported"}))
         elif arguments.command == "launcher-status":
-            print(json.dumps(launcher_status(settings, launcher_input(LauncherSelection, organization_id=arguments.organization_id, instance_id=arguments.instance_id))))
+            print(
+                json.dumps(
+                    launcher_status(
+                        settings,
+                        launcher_input(
+                            LauncherSelection,
+                            organization_id=arguments.organization_id,
+                            instance_id=arguments.instance_id,
+                        ),
+                    )
+                )
+            )
         elif arguments.command == "launcher-admin":
-            body = launcher_input(LauncherAdminInput, email=arguments.email, organization_id=arguments.organization_id, organization_name=arguments.organization_name, display_name=arguments.display_name, enable_mfa=arguments.enable_mfa, mfa_output=arguments.mfa_output)
+            body = launcher_input(
+                LauncherAdminInput,
+                email=arguments.email,
+                organization_id=arguments.organization_id,
+                organization_name=arguments.organization_name,
+                display_name=arguments.display_name,
+                enable_mfa=arguments.enable_mfa,
+                mfa_output=arguments.mfa_output,
+            )
             password = os.environ.pop("LINKLET_LAUNCH_ADMIN_PASSWORD", None)
-            insecure_password = os.environ.get("INSECURE_PASS", "").strip().casefold() in {"true", "1"}
+            insecure_password = os.environ.get("INSECURE_PASS", "").strip().casefold() in {
+                "true",
+                "1",
+            }
             try:
-                output = launcher_admin(settings, body, password=password, insecure_password=insecure_password)
+                output = launcher_admin(
+                    settings, body, password=password, insecure_password=insecure_password
+                )
             except Problem as error:
-                if error.code != "launcher_setup_required" or "password" not in error.details.get("fields", []) or password is not None or not (sys.stdin.isatty() and sys.stderr.isatty()):
+                if (
+                    error.code != "launcher_setup_required"
+                    or "password" not in error.details.get("fields", [])
+                    or password is not None
+                    or not (sys.stdin.isatty() and sys.stderr.isatty())
+                ):
                     raise
-                rules = _bootstrap_model(settings, insecure_password).model_json_schema()["properties"]["password"]
-                password = getpass.getpass(f"Managed administrator password ({rules['minLength']}-{rules['maxLength']} characters): ")
-                output = launcher_admin(settings, body, password=password, insecure_password=insecure_password)
+                rules = _bootstrap_model(settings, insecure_password).model_json_schema()[
+                    "properties"
+                ]["password"]
+                password = getpass.getpass(
+                    f"Managed administrator password ({rules['minLength']}-{rules['maxLength']} characters): "
+                )
+                output = launcher_admin(
+                    settings, body, password=password, insecure_password=insecure_password
+                )
             print(json.dumps(output))
         elif arguments.command == "launcher-worker-token":
-            body = launcher_input(LauncherWorkerInput, organization_id=arguments.organization_id, instance_id=arguments.instance_id, name=arguments.name)
+            body = launcher_input(
+                LauncherWorkerInput,
+                organization_id=arguments.organization_id,
+                instance_id=arguments.instance_id,
+                name=arguments.name,
+            )
             print(json.dumps(launcher_worker_token(settings, body)))
         elif arguments.command == "launcher-worker-gateway":
-            body = launcher_input(LauncherGatewayInput, organization_id=arguments.organization_id, instance_id=arguments.instance_id, worker_id=arguments.worker_id, name=arguments.name, endpoint=arguments.endpoint, interface_name=arguments.interface_name, listen_port=arguments.listen_port, server_address=arguments.server_address)
+            body = launcher_input(
+                LauncherGatewayInput,
+                organization_id=arguments.organization_id,
+                instance_id=arguments.instance_id,
+                worker_id=arguments.worker_id,
+                name=arguments.name,
+                endpoint=arguments.endpoint,
+                interface_name=arguments.interface_name,
+                listen_port=arguments.listen_port,
+                server_address=arguments.server_address,
+            )
             print(json.dumps(launcher_worker_gateway(settings, body)))
         elif arguments.command == "launcher-worker-status":
-            print(json.dumps(launcher_worker_status(settings, launcher_input(LauncherSelection, organization_id=arguments.organization_id, instance_id=arguments.instance_id))))
+            print(
+                json.dumps(
+                    launcher_worker_status(
+                        settings,
+                        launcher_input(
+                            LauncherSelection,
+                            organization_id=arguments.organization_id,
+                            instance_id=arguments.instance_id,
+                        ),
+                    )
+                )
+            )
         elif arguments.command == "serve":
             host, port = arguments.host or settings.host, arguments.port or settings.port
             if bool(arguments.tls_cert) != bool(arguments.tls_key):

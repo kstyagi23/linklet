@@ -66,6 +66,9 @@ enum Operation {
         forwarding_mode: ForwardingMode,
         #[arg(long, env = "LINKLET_NODE_EGRESS_INTERFACE")]
         egress_interface: Option<String>,
+        /// Runtime HTTPS target override, retaining the protected identity and CA pin.
+        #[arg(long)]
+        worker_url: Option<String>,
         #[arg(long, env = "LINKLET_NODE_HEARTBEAT_SECONDS", default_value = "10", value_parser = clap::value_parser!(u64).range(5..=20))]
         heartbeat_seconds: u64,
         #[arg(long)]
@@ -275,9 +278,13 @@ async fn execute(cli: Cli) -> Result {
             state_dir,
             forwarding_mode,
             egress_interface,
+            worker_url,
             heartbeat_seconds,
             dry_run,
         } => {
+            if let Some(url) = &worker_url {
+                linklet_node::transport::validate_remote_url(url, false)?;
+            }
             if !dry_run {
                 linklet_node::require_linux()?;
             }
@@ -285,6 +292,9 @@ async fn execute(cli: Cli) -> Result {
             let mut credentials: Credentials = store
                 .read_json("identity.json")?
                 .ok_or(NodeError::InvalidConfiguration)?;
+            if let Some(url) = worker_url {
+                credentials.worker_url = url;
+            }
             if store.read_private("rotation-pending.json")?.is_some() {
                 credentials = rotate_credentials(&store, &credentials).await?;
             }

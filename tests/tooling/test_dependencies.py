@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -96,6 +97,9 @@ class FakeTools:
                 "docker",
             )
         }
+        npm_cli = root / "fake-bin/node_modules/npm/bin/npm-cli.js"
+        npm_cli.parent.mkdir(parents=True)
+        npm_cli.write_text("// mock npm CLI", encoding="utf-8")
         self.requirements = "demo==1.5 \\\n" + f"    --hash=sha256:{HASH}\n"
         self._write_python(self.project / ".venv")
         (root / "Cargo.toml").write_text(
@@ -185,6 +189,8 @@ class FakeTools:
 
     def report(self, executable: str):
         prefix = self.prefix
+        if Path(executable).is_relative_to(self.root / ".linklet/tools/uv-venv"):
+            prefix = self.root / ".linklet/tools/uv-venv"
         if self.module._same_path(executable, self.project / ".venv/python.exe"):
             prefix = self.project / ".venv"
         if os.environ.get("CONDA_PREFIX") and self.module._same_path(
@@ -282,7 +288,9 @@ class FakeTools:
             self.python_version = [3, 11, 9]
         elif "--version" in command:
             name = Path(command[0]).name
-            if name == "uv" or "uv" in command:
+            if any(argument.endswith("npm-cli.js") for argument in command):
+                output = self.npm_version
+            elif name == "uv" or "uv" in command:
                 output = "uv " + self.uv_version
             elif name in ("node", "node.exe"):
                 output = "v" + self.node_version
@@ -614,6 +622,59 @@ def test_uv_bootstrap_is_private_never_global_pip(sandbox):
     assert result["uv_command"][0] != tools.base_python
 
 
+def test_corrupted_private_uv_python_cannot_receive_global_pip_install(sandbox):
+    dependencies, tools, options = sandbox
+    tools.paths.pop("uv")
+    tools._write_python(tools.root / ".linklet/tools/uv-venv")
+    tools.prefix_override = tools.prefix
+    with pytest.raises(
+        dependencies.DependencyError, match="global pip will not be used"
+    ):
+        dependencies.prepare_dependencies(options, tools)
+    assert not commands(tools, "pip") and not commands(tools, "install")
+
+
+def test_cache_hardlink_cannot_overwrite_unrelated_file(sandbox):
+    dependencies, tools, options = sandbox
+    directory = tools.root / ".linklet/tools"
+    directory.mkdir(parents=True)
+    unrelated = tools.root / "unrelated-config.json"
+    unrelated.write_text('{"keep":"unchanged"}', encoding="utf-8")
+    os.link(unrelated, directory / "python-export.json")
+    with pytest.raises(dependencies.DependencyError, match="external file links"):
+        dependencies.prepare_dependencies(options, tools)
+    assert unrelated.read_text(encoding="utf-8") == '{"keep":"unchanged"}'
+    assert not commands(tools, "pip")
+
+
+def test_private_tool_junction_redirect_is_rejected(sandbox, monkeypatch):
+    dependencies, tools, options = sandbox
+    tool_dir = tools.root / ".linklet/tools"
+    original = type(tool_dir).resolve
+
+    def resolve(path, *args, **kwargs):
+        if path == tool_dir:
+            return tools.root / "unrelated-environment"
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(tool_dir), "resolve", resolve)
+    with pytest.raises(dependencies.DependencyError, match="tool_dir"):
+        dependencies.prepare_dependencies(options, tools)
+    assert tools.calls == []
+
+
+def test_relative_python_override_is_resolved_from_caller(sandbox, monkeypatch):
+    dependencies, tools, options = sandbox
+    caller = tools.root / "caller with spaces"
+    caller.mkdir()
+    executable = caller / "python.exe"
+    executable.write_text("mock", encoding="utf-8")
+    monkeypatch.chdir(caller)
+    options["python"] = "./python.exe"
+    dependencies.prepare_dependencies(options, tools)
+    assert commands(tools, dependencies._PYTHON_PROBE)[0][0] == str(executable)
+
+
 def test_missing_uv_read_only_does_not_bootstrap(sandbox):
     dependencies, tools, options = sandbox
     tools.paths.pop("uv")
@@ -686,6 +747,49 @@ def test_current_dashboard_skips_install_and_verifies_esbuild(sandbox, monkeypat
         kwargs["env"]["NODE_TLS_REJECT_UNAUTHORIZED"] == "1"
         for _, kwargs in tools.calls
     )
+
+
+def test_npm_command_avoids_windows_batch_shell_and_duplicate_configs(sandbox):
+    dependencies, tools, options = sandbox
+    options["api_only"] = False
+    dependencies.prepare_dependencies(options, tools)
+    npm = dependencies.npm_command(tools.paths["node"], tools.paths["npm.cmd"])
+    assert npm == [
+        tools.paths["node"],
+        str(tools.root / "fake-bin/node_modules/npm/bin/npm-cli.js"),
+    ]
+    for command, kwargs in tools.calls:
+        assert (
+            kwargs["env"]["NPM_CONFIG_USERCONFIG"]
+            != kwargs["env"]["NPM_CONFIG_GLOBALCONFIG"]
+        )
+        assert command[0] != tools.paths["npm.cmd"]
+
+
+def test_real_installed_node_npm_read_only_probe(tmp_path):
+    dependencies = load_dependencies()
+    env = dependencies._child_env({"root_dir": tmp_path})
+    node = dependencies._which("node", env)
+    npm = dependencies._which("npm.cmd" if os.name == "nt" else "npm", env)
+    if (
+        not node
+        or not npm
+        or not dependencies._tool_version(
+            [node], dependencies.MIN_NODE, subprocess.run, tmp_path, env
+        )
+    ):
+        pytest.skip(
+            "Compatible installed Node/npm unavailable; installers remain mocked"
+        )
+    before = snapshot(tmp_path)
+    assert dependencies._tool_version(
+        dependencies.npm_command(node, npm),
+        dependencies.MIN_NPM,
+        subprocess.run,
+        tmp_path,
+        env,
+    )
+    assert snapshot(tmp_path) == before
 
 
 def test_api_only_needs_no_node_npm(sandbox):
@@ -797,6 +901,9 @@ def test_node_official_lts_selection_sha_and_private_extraction(
         with zipfile.ZipFile(output, "w") as archive:
             archive.writestr(basename + "/node.exe", b"mock node")
             archive.writestr(basename + "/npm.cmd", b"mock npm")
+            archive.writestr(
+                basename + "/node_modules/npm/bin/npm-cli.js", b"mock npm CLI"
+            )
         archive_bytes = output.getvalue()
     else:
         archive_bytes = tar_bytes(
@@ -1133,10 +1240,14 @@ def test_tool_subprocess_secret_redaction_and_generic_runner_failure(
     assert SECRET not in capsys.readouterr().out + capsys.readouterr().err
 
 
-def test_explicit_secret_env_names_and_linklet_config_never_reach_tools(sandbox, monkeypatch):
+def test_explicit_secret_env_names_and_linklet_config_never_reach_tools(
+    sandbox, monkeypatch
+):
     dependencies, tools, options = sandbox
     monkeypatch.setenv("CUSTOM_SOURCE_NAME", SECRET)
-    monkeypatch.setenv("LINKLET_DATABASE_URL", "postgresql+psycopg://account:private-value@db/linklet")
+    monkeypatch.setenv(
+        "LINKLET_DATABASE_URL", "postgresql+psycopg://account:private-value@db/linklet"
+    )
     monkeypatch.setenv("LINKLET_STATE_DIR", "must not reach installer")
     monkeypatch.setenv("INSECURE_PASS", "true")
     options["secret_env_names"] = ["CUSTOM_SOURCE_NAME"]
@@ -1151,7 +1262,9 @@ def test_explicit_secret_env_names_and_linklet_config_never_reach_tools(sandbox,
     assert os.environ["CUSTOM_SOURCE_NAME"] == SECRET
 
 
-def test_version_probes_disable_automatic_manager_installs_and_bytecode(sandbox, monkeypatch):
+def test_version_probes_disable_automatic_manager_installs_and_bytecode(
+    sandbox, monkeypatch
+):
     dependencies, tools, options = sandbox
     monkeypatch.setenv("RUSTUP_AUTO_INSTALL", "1")
     monkeypatch.setenv("PYTHON_MANAGER_AUTOMATIC_INSTALL", "true")
@@ -1160,14 +1273,17 @@ def test_version_probes_disable_automatic_manager_installs_and_bytecode(sandbox,
     for command, kwargs in tools.calls:
         assert kwargs["env"]["RUSTUP_AUTO_INSTALL"] == "0"
         assert kwargs["env"]["PYTHON_MANAGER_AUTOMATIC_INSTALL"] == "false"
-        if dependencies._PYTHON_PROBE in command or dependencies._PACKAGE_PROBE in command:
+        if (
+            dependencies._PYTHON_PROBE in command
+            or dependencies._PACKAGE_PROBE in command
+        ):
             assert "-B" in command
     assert result["env"]["RUSTUP_AUTO_INSTALL"] == "0"
     assert os.environ["RUSTUP_AUTO_INSTALL"] == "1"
 
 
 def test_dependency_error_interface_and_stage_failure_redaction(sandbox):
-    dependencies, tools, options = sandbox
+    dependencies, tools, _options = sandbox
 
     def broken(*args, **kwargs):
         raise ValueError(SECRET)
@@ -1181,7 +1297,9 @@ def test_dependency_error_interface_and_stage_failure_redaction(sandbox):
 def test_manifest_lock_bounds_mismatch_rejected_before_install(sandbox):
     dependencies, tools, options = sandbox
     tools.requirements = f"demo==2.0 --hash=sha256:{HASH}\n"
-    with pytest.raises(dependencies.DependencyError, match="committed uv.lock disagree") as error:
+    with pytest.raises(
+        dependencies.DependencyError, match="committed uv.lock disagree"
+    ) as error:
         dependencies.prepare_dependencies(options, tools)
     assert error.value.code == "dependency_lock_mismatch"
     assert not commands(tools, "install")
@@ -1191,8 +1309,12 @@ def test_npm_os_arch_libc_optional_filters(sandbox, monkeypatch):
     dependencies, _tools, _options = sandbox
     monkeypatch.setattr(dependencies.platform, "system", lambda: "Linux")
     monkeypatch.setattr(dependencies.platform, "machine", lambda: "x86_64")
-    assert dependencies._npm_platform_matches({"os": ["linux"], "cpu": ["x64"], "libc": ["glibc"]})
-    assert not dependencies._npm_platform_matches({"os": ["linux"], "cpu": ["x64"], "libc": ["musl"]})
+    assert dependencies._npm_platform_matches(
+        {"os": ["linux"], "cpu": ["x64"], "libc": ["glibc"]}
+    )
+    assert not dependencies._npm_platform_matches(
+        {"os": ["linux"], "cpu": ["x64"], "libc": ["musl"]}
+    )
     assert not dependencies._npm_platform_matches({"os": ["!linux"]})
     assert not dependencies._npm_platform_matches({"cpu": ["arm64"]})
 
@@ -1302,6 +1424,7 @@ def test_wrappers_forward_all_argv_quoting_and_foreground_exit(tmp_path, suffix)
     assert result.returncode == 23, result.stderr
     record = json.loads((tmp_path / "argv.json").read_text(encoding="utf-8"))
     assert record["argv"] == arguments and record["tls"] == "1"
+    assert Path(record["cwd"]) == tmp_path
     assert SECRET not in result.stdout + result.stderr
 
 
@@ -1381,3 +1504,191 @@ def test_wrappers_are_thin_no_elevation_background_or_git_config():
     assert "param(" not in powershell.split("function", 1)[0]
     assert "--host" in powershell and "Invoke-Expression" not in powershell
     assert "git config" not in shell + powershell and "-Verb RunAs" not in powershell
+
+
+@pytest.mark.parametrize("joined", [False, True])
+def test_powershell_probe_never_receives_named_password_or_database_credentials(
+    tmp_path, joined
+):
+    executable = powershell_executable()
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    root = wrapper_fixture(tmp_path, "ps1")
+    wrapper = root / "launch.ps1"
+    source = wrapper.read_text(encoding="utf-8")
+    code = (
+        "import json,os,sys; from pathlib import Path; "
+        'Path(os.environ["WRAPPER_PROBE_RECORD"]).write_text(json.dumps({'
+        'key:os.environ.get(key) for key in ["CUSTOM_SOURCE_NAME","LINKLET_DATABASE_URL",'
+        '"INSECURE_PASS","NODE_TLS_REJECT_UNAUTHORIZED"]})); '
+        'print(json.dumps({"version":list(sys.version_info[:3]),"prefix":sys.prefix}))'
+    )
+    source, count = re.subn(
+        r"\$probe = '[^\n]*'", lambda _: "$probe = '" + code + "'", source
+    )
+    assert count == 1
+    wrapper.write_text(source, encoding="utf-8")
+    env = wrapper_environment(tmp_path)
+    env["CUSTOM_SOURCE_NAME"] = SECRET
+    env["LINKLET_DATABASE_URL"] = (
+        "postgresql+psycopg://account:private-value@db/linklet"
+    )
+    env["INSECURE_PASS"] = "true"
+    env["WRAPPER_PROBE_RECORD"] = str(tmp_path / "probe.json")
+    flag = (
+        ["--default-admin-password-env=CUSTOM_SOURCE_NAME"]
+        if joined
+        else ["--default-admin-password-env", "CUSTOM_SOURCE_NAME"]
+    )
+    result = subprocess.run(
+        [
+            executable,
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(wrapper),
+            "--python",
+            REAL_PYTHON,
+            *flag,
+        ],
+        check=False,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=40,
+    )
+    assert result.returncode == 23, result.stderr
+    probe = json.loads((tmp_path / "probe.json").read_text(encoding="utf-8"))
+    assert probe == {
+        "CUSTOM_SOURCE_NAME": None,
+        "LINKLET_DATABASE_URL": None,
+        "INSECURE_PASS": None,
+        "NODE_TLS_REJECT_UNAUTHORIZED": "1",
+    }
+    assert SECRET not in result.stdout + result.stderr
+
+
+def bootstrap_test_wrapper(root: Path, suffix: str, env: dict):
+    """Force missing Python and replace the installer, never an OS installation."""
+    wrapper = root / f"launch.{suffix}"
+    source = wrapper.read_text(encoding="utf-8")
+    if suffix == "ps1":
+        marker = "try {\n    $readOnly = $false"
+        injection = """
+function Find-Python { return $null }
+function Find-Executable { param($Name); return 'mock-winget' }
+function Invoke-ForegroundChild {
+    param($Executable, $Arguments, $Capture = $true)
+    [IO.File]::WriteAllText($env:WRAPPER_INSTALLER_RECORD, (ConvertTo-Json -InputObject @($Arguments) -Compress))
+    return [PSCustomObject] @{ Code = 0; Output = '' }
+}
+"""
+    else:
+        marker = 'if [ -n "${CONDA_PREFIX-}" ] && [ "$IGNORE_CONDA" = 0 ]; then'
+        injection = """
+select_fallback() { return 1; }
+clean_run() { printf '%s' 'mock installer only' >"$WRAPPER_INSTALLER_RECORD"; return 1; }
+"""
+        fake_bin = root / "fake-bin"
+        fake_bin.mkdir()
+        winget = fake_bin / "winget"
+        winget.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
+        winget.chmod(0o755)
+        env["PATH"] = str(fake_bin) + os.pathsep + env.get("PATH", "")
+    assert source.count(marker) == 1
+    wrapper.write_text(source.replace(marker, injection + marker), encoding="utf-8")
+
+
+@pytest.mark.parametrize("suffix", ["ps1", "sh"])
+@pytest.mark.parametrize(
+    "mode", ["--no-install", "--no-system-install", "--check-only", "--help"]
+)
+def test_wrappers_missing_python_modes_do_not_run_mock_installer(
+    tmp_path, suffix, mode
+):
+    executable = powershell_executable() if suffix == "ps1" else shell_executable()
+    if not executable:
+        pytest.skip(f"{suffix} interpreter unavailable")
+    root = wrapper_fixture(tmp_path, suffix)
+    env = wrapper_environment(tmp_path)
+    env["WRAPPER_INSTALLER_RECORD"] = str(tmp_path / "installer.json")
+    bootstrap_test_wrapper(root, suffix, env)
+    arguments = [mode, "--yes", "--default-admin-password", SECRET]
+    command = [
+        executable,
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(root / "launch.ps1"),
+        *arguments,
+    ]
+    if suffix == "sh":
+        command = [
+            executable,
+            "-c",
+            shlex.join(["sh", str(root / "launch.sh"), *arguments]),
+        ]
+    result = subprocess.run(
+        command,
+        check=False,
+        cwd=tmp_path,
+        env=env,
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=40,
+    )
+    assert result.returncode == (0 if mode == "--help" else 2), result.stderr
+    assert not (tmp_path / "installer.json").exists()
+    assert (
+        not (tmp_path / "argv.json").exists()
+        and SECRET not in result.stdout + result.stderr
+    )
+
+
+@pytest.mark.parametrize("suffix", ["ps1", "sh"])
+def test_wrapper_password_value_cannot_supply_installer_yes_consent(tmp_path, suffix):
+    executable = powershell_executable() if suffix == "ps1" else shell_executable()
+    if not executable:
+        pytest.skip(f"{suffix} interpreter unavailable")
+    root = wrapper_fixture(tmp_path, suffix)
+    env = wrapper_environment(tmp_path)
+    env["WRAPPER_INSTALLER_RECORD"] = str(tmp_path / "installer.json")
+    bootstrap_test_wrapper(root, suffix, env)
+    arguments = ["--default-admin-password", "--yes"]
+    command = [
+        executable,
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(root / "launch.ps1"),
+        *arguments,
+    ]
+    if suffix == "sh":
+        command = [
+            executable,
+            "-c",
+            shlex.join(["sh", str(root / "launch.sh"), *arguments]),
+        ]
+    result = subprocess.run(
+        command,
+        check=False,
+        cwd=tmp_path,
+        env=env,
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=40,
+    )
+    assert result.returncode == 2, result.stderr
+    assert (
+        not (tmp_path / "installer.json").exists()
+        and not (tmp_path / "argv.json").exists()
+    )

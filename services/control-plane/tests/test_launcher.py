@@ -602,3 +602,58 @@ def test_one_time_mfa_file_is_private_at_creation_and_never_overwritten(tmp_path
     assert target.read_bytes() == b'{"secret":"one-time-test-seed"}\n'
     if os.name != "nt":
         assert target.stat().st_mode & 0o077 == 0
+
+
+def test_installed_worker_cli_uses_normal_csr_and_only_owns_its_gateway(env):
+    variables = environment(env.directory)
+    variables["LINKLET_DATABASE_URL"] = env.runtime.settings.database_url.get_secret_value()
+    variables["LINKLET_STATE_DIR"] = str(env.runtime.settings.state_dir)
+    program = executable()
+    adoption = execute(program, ["launcher-admin"], env.directory, variables)
+    assert adoption.returncode == 0, adoption.stderr
+    instance = str(uuid4())
+    selection = ["--organization-id", env.owner["organization_id"], "--instance-id", instance]
+    issued = execute(
+        program,
+        ["launcher-worker-token", *selection, "--name", "CLI Node"],
+        env.directory,
+        variables,
+    )
+    assert issued.returncode == 0, issued.stderr
+    token = json.loads(issued.stdout)
+    key, request = csr()
+    enrolled = env.request(
+        "POST",
+        "/workers/enroll",
+        headers={},
+        body={"registration_token": token["token"], "name": token["name"], "csr_pem": request},
+        expected=201,
+    )
+    arguments = [
+        "launcher-worker-gateway",
+        *selection,
+        "--worker-id",
+        enrolled["worker_id"],
+        "--name",
+        "CLI Gateway",
+        "--endpoint",
+        "cli-node.example.com:51820",
+        "--interface-name",
+        "llwg0",
+        "--listen-port",
+        "51820",
+        "--server-address",
+        "10.254.0.10/32",
+    ]
+    configured = execute(program, arguments, env.directory, variables)
+    assert configured.returncode == 0, configured.stderr
+    gateway = json.loads(configured.stdout)
+    repeated = execute(program, arguments, env.directory, variables)
+    assert repeated.returncode == 0 and not json.loads(repeated.stdout)["updated"]
+    state = execute(program, ["launcher-worker-status", *selection], env.directory, variables)
+    assert state.returncode == 0, state.stderr
+    public = json.loads(state.stdout)
+    assert public["worker_id"] == enrolled["worker_id"] and public["vpn_id"] == gateway["vpn_id"]
+    assert public["control_connected"] is False and public["public_key_ready"] is False
+    assert token["token"] not in state.stdout + state.stderr
+    assert "PRIVATE KEY" not in configured.stdout + state.stdout

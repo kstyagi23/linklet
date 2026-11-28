@@ -52,3 +52,16 @@ The CLI now reports safe field-specific bootstrap validation hints instead of hi
 - Updated CLI and tests passed Ruff lint/format checks. User development state was inspected read-only; no owner was created or overwritten during diagnosis.
 
 The follow-up `INSECURE_PASS=true` / `1` option relaxes only development bootstrap to nonempty 1-128 character passwords. API registration and Argon2 hashing are unchanged; production rejects the override before requesting a password or accessing the database. The full backend suite after this addition passed 113 tests with 1 explicit PostgreSQL-only skip; the 24-case focused selection covered truth values, prompt behavior, login without the flag, unchanged registration policy, and existing-account protection.
+
+## Automatic Launchers (28 November 2026)
+
+`launch.sh` and `launch.ps1` share Conda-aware dependency management, safe default-administrator provisioning, configurable API/dashboard/worker ports, same-origin dashboard proxying, and optional local Node setup. The launcher migration follows the existing device-traffic migration without modifying it; routine launches do not reset names, passwords, MFA, or unrelated accounts.
+
+- Final backend suite: 190 passed, 1 explicitly skipped PostgreSQL-only regression, 1 third-party deprecation warning.
+- Launcher/tooling suite: 243 passed, 1 Windows symlink-privilege skip. This includes 127 dependency/wrapper tests, 83 local-worker tests, and real isolated setup/startup integration.
+- Actual Windows PowerShell `--help` and complete `--check-only --no-install` preflight passed. No dependencies or user state were changed by these read-only checks.
+- Real isolated launcher initialized a fresh database, replaced only its managed default owner, preserved identity/MFA on repeated launches, started the dashboard/API on custom ports, and authenticated through the same-origin proxy.
+- Node public-inspection/runtime-URL storage/CLI suite: 16 passed. Public inspection emits only worker ID, organization ID, and certificate expiry; HTTPS URL overrides preserve private identity and CA trust.
+- Ruff lint/format and diff whitespace checks passed. Bash/PowerShell wrapper syntax and quoting tests passed. Bash invocation is documented because executable Git mode has not been changed or staged.
+
+Dependency downloads, OS installers, sudo/systemd, and Docker worker operations were mocked. No real local WireGuard interface, root worker service, Docker engine, or installer was activated on this Windows host. Real Linux/macOS networking and native installer qualification remain required. Existing personal/company tunnels were left untouched.

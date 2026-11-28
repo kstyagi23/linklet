@@ -139,7 +139,7 @@ elif ! select_fallback; then
     if [ "$READ_ONLY" = 1 ] || [ "$NO_SYSTEM" = 1 ]; then fail 'Python >=3.11 is missing. --no-install, --no-system-install, and --check-only never install it.'; fi
     if [ "$UNKNOWN" = 1 ] || [ -n "$VALUE_FOR" ]; then fail 'Cannot bootstrap before unknown/incomplete launcher arguments are validated.'; fi
     if [ "$YES" = 0 ]; then
-        if [ ! -r /dev/tty ]; then fail 'Python >=3.11 is missing. Install it through the OS package manager or supply explicit --yes consent.'; fi
+        if [ ! -t 0 ] || [ ! -r /dev/tty ]; then fail 'Python >=3.11 is missing. Install it through the OS package manager or supply explicit --yes consent.'; fi
         printf '%s' 'Install Python >=3.11 through the available OS package manager? [y/N] ' >/dev/tty
         answer=
         read -r answer </dev/tty || true

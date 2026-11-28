@@ -31,6 +31,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 MIN_PYTHON = (3, 11)
 MIN_NODE = "22.12.0"
+MIN_NPM = "9.0.0"
 MIN_UV = "0.8.0"
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -121,12 +122,14 @@ def _child_env(options: dict | None = None) -> dict[str, str]:
             env.pop(key)
     for key in ("PYTHONHOME", "PYTHONPATH", "NODE_OPTIONS", "ESBUILD_BINARY_PATH"):
         env.pop(key, None)
+    config_root = Path((options or {}).get("root_dir") or ROOT).resolve()
+    global_npm_config = config_root / ".linklet/tools/isolated-global.npmrc"
     env.update(
         NODE_TLS_REJECT_UNAUTHORIZED="1",
         NPM_CONFIG_STRICT_SSL="true",
         NPM_CONFIG_IGNORE_SCRIPTS="true",
         NPM_CONFIG_USERCONFIG=os.devnull,
-        NPM_CONFIG_GLOBALCONFIG=os.devnull,
+        NPM_CONFIG_GLOBALCONFIG=str(global_npm_config),
         UV_PYTHON_DOWNLOADS="never",
         UV_NO_PROGRESS="1",
         PIP_DISABLE_PIP_VERSION_CHECK="1",
@@ -181,7 +184,8 @@ def _run(
 
 
 def _which(name: str, env: dict[str, str]) -> str | None:
-    return shutil.which(name, path=env.get("PATH", ""))
+    found = shutil.which(name, path=env.get("PATH", ""))
+    return os.path.abspath(found) if found else None
 
 
 def _same_path(left: str | Path, right: str | Path) -> bool:
@@ -228,6 +232,11 @@ def _probe_python(
 def _select_python(
     options: dict, runner: Runner, root: Path, env: dict
 ) -> tuple[dict, bool]:
+    override = options.get("python")
+    if override is not None:
+        override = os.path.expanduser(str(override))
+        if "/" in override or "\\" in override:
+            override = os.path.abspath(override)
     conda = os.environ.get("CONDA_PREFIX")
     active = bool(conda and not options.get("ignore_conda"))
     if active:
@@ -242,9 +251,7 @@ def _select_python(
                 "CONDA_PREFIX is not a valid Conda environment with Python. Activate the intended "
                 "environment, or explicitly use --ignore-conda; it will not be silently ignored."
             )
-        command = [
-            str(executable if options.get("python") is None else options["python"])
-        ]
+        command = [str(executable if override is None else override)]
         report = _probe_python(command, runner, root, env)
         if not report or not _same_path(report["prefix"], prefix):
             raise DependencyError(
@@ -294,7 +301,6 @@ def _select_python(
         for key in list(env):
             if key.startswith("CONDA_") or key == "_CE_CONDA" or key == "_CE_M":
                 env.pop(key)
-    override = options.get("python")
     commands = [[str(override)]] if override is not None else [[sys.executable]]
     if override is None:
         commands.extend(
@@ -494,28 +500,60 @@ def _private_dir(path: Path, root: Path) -> None:
     current = root
     for part in path.relative_to(root).parts:
         current /= part
-        if current.is_symlink():
-            raise DependencyError("Project tool directories must not be symlinks.")
+        if current.is_symlink() or current.resolve() != current:
+            raise DependencyError(
+                "Project tool directories must not be symlinks or junctions."
+            )
         current.mkdir(mode=0o700, exist_ok=True)
+
+
+def _write_cache(path: Path, content: str, root: Path) -> None:
+    _private_dir(path.parent, root)
+    if (
+        path.is_symlink()
+        or path.resolve() != path
+        or (path.exists() and path.stat().st_nlink != 1)
+    ):
+        raise DependencyError(
+            "Private dependency caches must not redirect writes or share external file links.",
+            "unsafe_dependency_path",
+        )
+    descriptor, temporary = tempfile.mkstemp(prefix="cache-", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as output:
+            output.write(content)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def _uv(
     python: str, tool_dir: Path, options: dict, runner: Runner, root: Path, env: dict
 ) -> list[str]:
-    candidates = []
-    if current := _which("uv", env):
-        candidates.append([current])
-    tool_python = _python_at(tool_dir / "uv-venv")
+    if (current := _which("uv", env)) and _tool_version(
+        [current], MIN_UV, runner, root, env
+    ):
+        return [current, "--no-config"]
+    prefix = tool_dir / "uv-venv"
+    if prefix.is_symlink() or prefix.resolve() != prefix:
+        raise DependencyError(
+            "The private uv environment must not redirect installation into another environment."
+        )
+    tool_python = _python_at(prefix)
+    report = None
     if tool_python:
-        candidates.append([str(tool_python), "-I", "-B", "-m", "uv"])
-    for command in candidates:
+        report = _probe_python([str(tool_python)], runner, root, env)
+        if not report or not _same_path(report["prefix"], prefix):
+            raise DependencyError(
+                "The cached uv interpreter is not an isolated project tool environment; global pip will not be used."
+            )
+        command = [str(tool_python), "-I", "-B", "-m", "uv"]
         if _tool_version(command, MIN_UV, runner, root, env):
             return [*command, "--no-config"]
     if _read_only(options):
         raise DependencyError(
             "uv >=0.8 is missing; read-only mode cannot bootstrap it."
         )
-    prefix = tool_dir / "uv-venv"
     _private_dir(tool_dir, root)
     if not tool_python:
         if prefix.exists():
@@ -530,10 +568,20 @@ def _uv(
             "Private uv tool environment creation",
         )
         tool_python = _python_at(prefix)
+        report = (
+            _probe_python([str(tool_python)], runner, root, env)
+            if tool_python
+            else None
+        )
     if not tool_python:
         raise DependencyError(
             "Python could not create the private uv environment; install its venv/ensurepip support."
         )
+    if not report or not _same_path(report["prefix"], prefix):
+        raise DependencyError(
+            "The created uv interpreter did not select its private tool prefix; global pip will not be used."
+        )
+    _private_dir(tool_dir / "pip-cache", root)
     _run(
         runner,
         [
@@ -622,15 +670,16 @@ def _requirements(
         )
     if not _read_only(options):
         _private_dir(tool_dir, root)
-        destination.write_text(content, encoding="utf-8")
-        cache.write_text(
+        _write_cache(destination, content, root)
+        _write_cache(
+            cache,
             json.dumps(
                 {
                     "lock_digest": digest,
                     "requirements_sha256": hashlib.sha256(content.encode()).hexdigest(),
                 }
             ),
-            encoding="utf-8",
+            root,
         )
     return content, destination
 
@@ -741,7 +790,7 @@ def _prepare_python(
     prefix = Path(base["prefix"]) if active else project / ".venv"
     python = base["executable"] if active else str(_python_at(prefix) or "")
     if not active:
-        if prefix.is_symlink():
+        if prefix.is_symlink() or prefix.resolve() != prefix:
             raise DependencyError(
                 "The project .venv must not redirect installation into an unrelated environment."
             )
@@ -905,10 +954,14 @@ def _archive_path(name: str, destination: Path, expected_root: str) -> Path:
         raise DependencyError("The dependency archive contains an unsafe path.")
     if os.name == "nt" and any(
         part.endswith((".", " "))
-        or re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", part, re.IGNORECASE)
+        or re.fullmatch(
+            r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", part, re.IGNORECASE
+        )
         for part in parts
     ):
-        raise DependencyError("The dependency archive contains an unsafe Windows device/alias path.")
+        raise DependencyError(
+            "The dependency archive contains an unsafe Windows device/alias path."
+        )
     target = destination.joinpath(*parts)
     try:
         target.resolve().relative_to((destination / expected_root).resolve())
@@ -1079,6 +1132,18 @@ def _node_pair(directory: Path) -> tuple[Path, Path]:
     return directory / "bin" / "node", directory / "bin" / "npm"
 
 
+def npm_command(node: str, npm: str) -> list[str]:
+    """Avoid Windows batch parsing while preserving the public npm path field."""
+    if platform.system() == "Windows" and Path(npm).suffix.lower() in (".cmd", ".bat"):
+        cli = Path(npm).parent / "node_modules/npm/bin/npm-cli.js"
+        if not cli.is_file():
+            raise DependencyError(
+                "The npm batch shim has no corresponding npm-cli.js; select a complete Node/npm installation."
+            )
+        return [node, str(cli)]
+    return [npm]
+
+
 def _portable_node(
     tool_dir: Path, runner: Runner, root: Path, env: dict
 ) -> tuple[str, str]:
@@ -1137,16 +1202,17 @@ def _portable_node(
     node, npm = _node_pair(destination)
     env["PATH"] = str(node.parent) + os.pathsep + env.get("PATH", "")
     if not _tool_version([str(node)], MIN_NODE, runner, root, env) or not _tool_version(
-        [str(npm)], "1.0", runner, root, env
+        npm_command(str(node), str(npm)), MIN_NPM, runner, root, env
     ):
         raise DependencyError(
             "The verified portable Node/npm installation cannot run on this OS; check OS/libc support."
         )
-    (destination / ".linklet-node.json").write_text(
+    _write_cache(
+        destination / ".linklet-node.json",
         json.dumps(
             {"version": release["version"], "archive_sha256": hashes[0].lower()}
         ),
-        encoding="utf-8",
+        root,
     )
     return str(node), str(npm)
 
@@ -1154,8 +1220,15 @@ def _portable_node(
 def _node_tools(
     tool_dir: Path, options: dict, runner: Runner, root: Path, env: dict
 ) -> tuple[str, str]:
+    config = Path(env["NPM_CONFIG_GLOBALCONFIG"])
+    if config.exists() and config.read_bytes():
+        raise DependencyError(
+            "The isolated npm config must be empty; no user/global npm configuration will be modified."
+        )
     node = _which("node", env)
-    npm = _which("npm.cmd" if platform.system() == "Windows" else "npm", env)
+    npm = _which("npm.cmd" if platform.system() == "Windows" else "npm", env) or _which(
+        "npm", env
+    )
     candidates = [(node, npm)]
     if tool_dir.is_dir():
         candidates.extend(
@@ -1170,14 +1243,18 @@ def _node_tools(
             candidate_env["PATH"] = (
                 str(Path(node).parent) + os.pathsep + env.get("PATH", "")
             )
+            try:
+                npm_argv = npm_command(node, npm)
+            except DependencyError:
+                continue
             if _tool_version(
                 [node], MIN_NODE, runner, root, candidate_env
-            ) and _tool_version([npm], "1.0", runner, root, candidate_env):
+            ) and _tool_version(npm_argv, MIN_NPM, runner, root, candidate_env):
                 env["PATH"] = candidate_env["PATH"]
                 return node, npm
     if _read_only(options):
         raise DependencyError(
-            "Dashboard requires working Node >=22.12 and npm; read-only mode cannot install them."
+            "Dashboard requires working Node >=22.12 and npm >=9; read-only mode cannot install them."
         )
     return _portable_node(tool_dir, runner, root, env)
 
@@ -1246,6 +1323,8 @@ def _trusted_esbuild_install(lock: dict, root: Path) -> Path:
             raise ValueError
         expected_hash = base64.b64decode(encoded, validate=True)
         directory = root / "node_modules" / "esbuild"
+        if directory.is_symlink() or directory.resolve() != directory:
+            raise ValueError
         package = json.loads((directory / "package.json").read_text(encoding="utf-8"))
         if (
             package["version"] != version
@@ -1352,10 +1431,16 @@ def _prepare_dashboard(
                 "Dashboard npm dependencies are missing or do not match the integrity lock."
             )
         _private_dir(tool_dir, root)
+        _private_dir(tool_dir / "npm-cache", root)
+        node_modules = root / "node_modules"
+        if node_modules.is_symlink() or node_modules.resolve() != node_modules:
+            raise DependencyError(
+                "npm ci must not modify a redirected external node_modules directory."
+            )
         _run(
             runner,
             [
-                npm,
+                *npm_command(node, npm),
                 "ci",
                 "--ignore-scripts",
                 "--include=dev",
@@ -1416,8 +1501,10 @@ def _prepare_dashboard(
             and (root / key / "package.json").is_file()
         )
         _private_dir(tool_dir, root)
-        (tool_dir / "dashboard-dependencies.json").write_text(
-            json.dumps({"lock_digest": _digest(paths)}), encoding="utf-8"
+        _write_cache(
+            tool_dir / "dashboard-dependencies.json",
+            json.dumps({"lock_digest": _digest(paths)}),
+            root,
         )
 
 
@@ -1508,11 +1595,15 @@ def ensure_system_packages(
         return
     if _read_only(options) or options.get("no_system_install"):
         raise DependencyError(
-            "Missing system prerequisites: " + ", ".join(requested) + ". This mode forbids system installation."
+            "Missing system prerequisites: "
+            + ", ".join(requested)
+            + ". This mode forbids system installation."
         )
     if not options.get("yes"):
         raise DependencyError(
-            "Missing system prerequisites: " + ", ".join(requested) + ". Required system prerequisites need explicit --yes consent for OS package/license/permission changes; "
+            "Missing system prerequisites: "
+            + ", ".join(requested)
+            + ". Required system prerequisites need explicit --yes consent for OS package/license/permission changes; "
             "install them manually or rerun with that consent."
         )
     root = Path(options.get("root_dir") or ROOT).resolve()
@@ -1671,6 +1762,12 @@ def _prepare_cargo(
         RUSTUP_DIST_SERVER="https://static.rust-lang.org",
         RUSTUP_UPDATE_ROOT="https://static.rust-lang.org/rustup",
     )
+    if any(
+        path.resolve() != path for path in (tool_dir / "cargo", tool_dir / "rustup")
+    ):
+        raise DependencyError(
+            "Private Rust tool directories must not redirect writes into another environment."
+        )
     cargo_path = tool_dir / "cargo" / "bin" / "cargo"
     rustc_path = tool_dir / "cargo" / "bin" / "rustc"
     if (
@@ -1699,6 +1796,8 @@ def _prepare_cargo(
             "Official private rustup bootstrap is unsupported on this Linux architecture."
         )
     _private_dir(tool_dir, root)
+    _private_dir(tool_dir / "cargo", root)
+    _private_dir(tool_dir / "rustup", root)
     rustup = tool_dir / "cargo" / "bin" / "rustup"
     if not rustup.is_file():
         url = f"https://static.rust-lang.org/rustup/dist/{arch}-unknown-linux-{libc}/rustup-init"
@@ -1824,7 +1923,10 @@ def prepare_dependencies(options: dict, runner: Runner = subprocess.run) -> dict
         if not tool_dir.is_absolute():
             tool_dir = root / tool_dir
         tool_dir = Path(os.path.abspath(tool_dir))
-        if not tool_dir.is_relative_to(root / ".linklet" / "tools") or any(
+        if (
+            not tool_dir.is_relative_to(root / ".linklet" / "tools")
+            or tool_dir.resolve() != tool_dir
+        ) or any(
             parent.is_symlink()
             for parent in (tool_dir, *tool_dir.parents)
             if parent.is_relative_to(root)
@@ -1847,6 +1949,8 @@ def prepare_dependencies(options: dict, runner: Runner = subprocess.run) -> dict
         env = _child_env(options)
         env["LINKLET_ENV"] = environment
         env["UV_CACHE_DIR"] = str(tool_dir / "uv-cache")
+        if not _read_only(options):
+            _private_dir(tool_dir / "uv-cache", root)
         base, active = _select_python(options, runner, root, env)
         uv = _uv(base["executable"], tool_dir, options, runner, root, env)
         python, prefix = _prepare_python(

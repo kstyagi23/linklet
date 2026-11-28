@@ -21,7 +21,9 @@ from pathlib import Path, PurePosixPath
 class LocalWorkerError(RuntimeError):
     """A safe preflight failure, optionally requesting parent-owned package installation."""
 
-    def __init__(self, code: str, message: str, needed_system_packages: list[str] | None = None):
+    def __init__(
+        self, code: str, message: str, needed_system_packages: list[str] | None = None
+    ):
         self.code = code
         self.message = message
         self.needed_system_packages = list(needed_system_packages or [])
@@ -65,18 +67,28 @@ _HOST_ENV = {
     "RUSTUP_HOME",
     "RUSTUP_TOOLCHAIN",
 }
-_TLS_CHECK = """import ipaddress,json,sys
+_TLS_CHECK = """import ipaddress,json,socket,ssl,sys
 from datetime import UTC,datetime
 from pathlib import Path
 from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding
+from cryptography.x509.oid import ExtendedKeyUsageOID
 def valid(leaf_path,ca_path,hostname):
     try:
         leaf=x509.load_pem_x509_certificate(Path(leaf_path).read_bytes())
         ca=x509.load_pem_x509_certificate(Path(ca_path).read_bytes())
         leaf.verify_directly_issued_by(ca)
         now=datetime.now(UTC)
-        if not (leaf.not_valid_before_utc <= now < leaf.not_valid_after_utc):
+        if not (leaf.not_valid_before_utc <= now < leaf.not_valid_after_utc
+                and ca.not_valid_before_utc <= now < ca.not_valid_after_utc):
             return False
+        if not ca.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+            return False
+        try:
+            if ExtendedKeyUsageOID.SERVER_AUTH not in leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value:
+                return False
+        except x509.ExtensionNotFound:
+            pass
         names=leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         try:
             return ipaddress.ip_address(hostname) in names.get_values_for_type(x509.IPAddress)
@@ -84,8 +96,25 @@ def valid(leaf_path,ca_path,hostname):
             return hostname.lower() in [name.lower() for name in names.get_values_for_type(x509.DNSName)]
     except Exception:
         return False
+def valid_api():
+    try:
+        leaf=x509.load_pem_x509_certificate(Path(sys.argv[4]).read_bytes())
+        names=leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        hostname=sys.argv[6]
+        try:
+            match=ipaddress.ip_address(hostname) in names.get_values_for_type(x509.IPAddress)
+        except ValueError:
+            match=hostname.lower() in [name.lower() for name in names.get_values_for_type(x509.DNSName)]
+        if not match:
+            return False
+        context=ssl.create_default_context(cafile=sys.argv[5] or None)
+        with socket.create_connection((sys.argv[7],int(sys.argv[8])),timeout=5) as connection:
+            with context.wrap_socket(connection,server_hostname=hostname) as tls:
+                return tls.getpeercert(binary_form=True)==leaf.public_bytes(Encoding.DER)
+    except Exception:
+        return False
 print(json.dumps({"worker_tls_valid":valid(sys.argv[1],sys.argv[2],sys.argv[3]),
-                  "api_tls_valid":valid(sys.argv[1],sys.argv[4],sys.argv[5])}))
+                  "api_tls_valid":valid_api()}))
 """
 
 
@@ -101,8 +130,9 @@ def _invoke(ctx: dict, argv: list[str], *, input: str | None = None, timeout: in
             timeout=timeout,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, RuntimeError):
         # Exceptions and process output may contain credentials. Never attach either.
+        _cleanup_failed_container(ctx, argv)
         raise LocalWorkerError(
             "worker_command_unavailable",
             "A worker preparation command could not run or timed out. Check the requested runtime and permissions.",
@@ -112,6 +142,7 @@ def _invoke(ctx: dict, argv: list[str], *, input: str | None = None, timeout: in
 def _checked(ctx: dict, argv: list[str], code: str, message: str, **kwargs):
     result = _invoke(ctx, argv, **kwargs)
     if result.returncode:
+        _cleanup_failed_container(ctx, argv)
         raise LocalWorkerError(code, message) from None
     return result
 
@@ -130,7 +161,7 @@ def _json(result, code: str = "invalid_worker_response") -> dict | list:
             raise ValueError
         value = json.loads(result.stdout, object_pairs_hook=unique)
         if not isinstance(value, (dict, list)):
-            raise ValueError
+            raise TypeError
         return value
     except (ValueError, TypeError):
         raise LocalWorkerError(
@@ -142,7 +173,9 @@ def _uuid(value, field: str) -> str:
     try:
         return str(uuid.UUID(value))
     except (ValueError, TypeError, AttributeError):
-        raise LocalWorkerError("invalid_worker_options", f"{field} must be a UUID.") from None
+        raise LocalWorkerError(
+            "invalid_worker_options", f"{field} must be a UUID."
+        ) from None
 
 
 def _origin(value, environment: str, *, worker: bool = False) -> str:
@@ -205,11 +238,15 @@ def _endpoint(value: str) -> str:
             address = ipaddress.ip_address(parsed.hostname)
         except ValueError:
             if not re.fullmatch(
-                r"(?=.{1,253}\Z)[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", parsed.hostname
+                r"(?=.{1,253}\Z)[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?",
+                parsed.hostname,
             ):
                 raise ValueError from None
             if any(
-                not label or len(label) > 63 or label.startswith("-") or label.endswith("-")
+                not label
+                or len(label) > 63
+                or label.startswith("-")
+                or label.endswith("-")
                 for label in parsed.hostname.split(".")
             ):
                 raise ValueError from None
@@ -270,7 +307,8 @@ def _options(options: dict, env: dict[str, str], console_python: str, runner) ->
     environment = options.get("environment", env.get("LINKLET_ENV"))
     if environment not in {"development", "production"}:
         raise LocalWorkerError(
-            "invalid_worker_options", "Choose an explicit development or production environment."
+            "invalid_worker_options",
+            "Choose an explicit development or production environment.",
         )
     try:
         root = Path(options["root_dir"]).resolve(strict=True)
@@ -290,13 +328,17 @@ def _options(options: dict, env: dict[str, str], console_python: str, runner) ->
             "invalid_wg_port", "WireGuard listen port must be an integer in 1..65535."
         )
     interface = options.get("wg_interface", "llwg0")
-    if not isinstance(interface, str) or not re.fullmatch(r"llwg[A-Za-z0-9_]{1,11}", interface):
+    if not isinstance(interface, str) or not re.fullmatch(
+        r"llwg[A-Za-z0-9_]{1,11}", interface
+    ):
         raise LocalWorkerError(
             "invalid_wg_interface",
             "WireGuard interface must match llwg[A-Za-z0-9_]{1,11} and fit Linux's 15-character limit.",
         )
     try:
-        address = ipaddress.ip_interface(options.get("wg_server_address", "10.254.0.1/32"))
+        address = ipaddress.ip_interface(
+            options.get("wg_server_address", "10.254.0.1/32")
+        )
         if (
             address.version != 4
             or address.network.prefixlen != 32
@@ -328,15 +370,24 @@ def _options(options: dict, env: dict[str, str], console_python: str, runner) ->
             "invalid_worker_options",
             "wg_country_code must be an explicit two-letter uppercase country code; absent geography is not guessed.",
         )
-    process_env = {key: value for key, value in env.items() if key.upper() in _HOST_ENV}
-    process_env.update({"LANG": "C", "LC_ALL": "C", "NODE_TLS_REJECT_UNAUTHORIZED": "1"})
+    secret_names = {
+        "LINKLET_BOOTSTRAP_PASSWORD",
+        "LINKLET_LAUNCHER_PASSWORD",
+        "LINKLET_LAUNCH_ADMIN_PASSWORD",
+        "INSECURE_PASS",
+        *(name.upper() for name in options.get("secret_env_names", [])),
+    }
+    process_env = {
+        key: value
+        for key, value in env.items()
+        if key.upper() in _HOST_ENV and key.upper() not in secret_names
+    }
+    process_env.update(
+        {"LANG": "C", "LC_ALL": "C", "NODE_TLS_REJECT_UNAUTHORIZED": "1"}
+    )
     backend_env = dict(env)
     for key in list(backend_env):
-        if (
-            key.upper()
-            in {"LINKLET_BOOTSTRAP_PASSWORD", "LINKLET_LAUNCHER_PASSWORD", "INSECURE_PASS"}
-            or "TOKEN" in key.upper()
-        ):
+        if key.upper() in secret_names or "TOKEN" in key.upper():
             backend_env.pop(key)
     backend_env.update({"LINKLET_ENV": environment, "LINKLET_STATE_DIR": str(state)})
     return {
@@ -424,7 +475,7 @@ def _metadata(result, organization: str) -> dict:
         )
     _uuid(value["worker_id"], "inspected worker_id")
     try:
-        expiry = datetime.fromisoformat(value["certificate_expires_at"].replace("Z", "+00:00"))
+        expiry = datetime.fromisoformat(value["certificate_expires_at"])
         if expiry.tzinfo is None:
             raise ValueError
     except (ValueError, TypeError, AttributeError):
@@ -443,7 +494,11 @@ def _metadata(result, organization: str) -> dict:
 def _public_ca(path) -> str:
     try:
         candidate = Path(path)
-        if not candidate.is_absolute() or candidate.is_symlink() or not candidate.is_file():
+        if (
+            not candidate.is_absolute()
+            or candidate.is_symlink()
+            or not candidate.is_file()
+        ):
             raise ValueError
         with candidate.open("rb") as stream:
             contents = stream.read(65537)
@@ -578,7 +633,8 @@ def _native_tools(ctx: dict) -> None:
     )
     _checked(
         ctx,
-        privilege + [tools["unshare"], "--net", "--", tools["nft"], "--check", "--file", "-"],
+        privilege
+        + [tools["unshare"], "--net", "--", tools["nft"], "--check", "--file", "-"],
         "nftables_permission_required",
         "The native worker cannot validate nftables in an isolated namespace; check Linux nftables and root/network capabilities.",
         input=_NFT_CHECK,
@@ -587,7 +643,8 @@ def _native_tools(ctx: dict) -> None:
 
 def _native_stat(ctx: dict, path: str) -> tuple[int, int, int, str] | None:
     result = _invoke(
-        ctx, ctx["privilege"] + [ctx["tools"]["stat"], "--format=%u %a %h %F", "--", path]
+        ctx,
+        ctx["privilege"] + [ctx["tools"]["stat"], "--format=%u %a %h %F", "--", path],
     )
     if result.returncode:
         if "no such file" in (result.stderr or "").lower():
@@ -601,13 +658,19 @@ def _native_stat(ctx: dict, path: str) -> tuple[int, int, int, str] | None:
         return int(owner), int(mode, 8), int(links), kind
     except (ValueError, AttributeError):
         raise LocalWorkerError(
-            "protected_worker_state_unavailable", "Root path inspection returned invalid metadata."
+            "protected_worker_state_unavailable",
+            "Root path inspection returned invalid metadata.",
         ) from None
 
 
 def _native_directory(ctx: dict, path: str, mode: int) -> None:
     parsed = PurePosixPath(path)
-    if not parsed.is_absolute() or ".." in parsed.parts or str(parsed) != path or path == "/":
+    if (
+        not parsed.is_absolute()
+        or ".." in parsed.parts
+        or str(parsed) != path
+        or path == "/"
+    ):
         raise LocalWorkerError(
             "unsafe_worker_state_path",
             "Native worker paths must be canonical absolute Linux paths below root-controlled directories, not the repository/user profile.",
@@ -702,7 +765,10 @@ def _build_native(ctx: dict) -> str:
     _native_directory(ctx, "/run/linklet-node-enforcement", 0o700)
     existing = _native_stat(ctx, destination)
     if existing is not None and (
-        existing[0] != 0 or existing[1] & 0o022 or existing[2] != 1 or existing[3] != "regular file"
+        existing[0] != 0
+        or existing[1] & 0o022
+        or existing[2] != 1
+        or existing[3] != "regular file"
     ):
         raise LocalWorkerError(
             "unsafe_worker_binary",
@@ -763,7 +829,8 @@ def _native_scope(ctx: dict, worker_id: str | None) -> None:
     entries = table_list.get("nftables") if isinstance(table_list, dict) else None
     if not isinstance(entries, list):
         raise LocalWorkerError(
-            "invalid_network_inventory", "nftables returned an invalid ownership inventory."
+            "invalid_network_inventory",
+            "nftables returned an invalid ownership inventory.",
         )
     exists = any(
         entry.get("table", {}).get("family") == "inet"
@@ -775,12 +842,15 @@ def _native_scope(ctx: dict, worker_id: str | None) -> None:
         tables = _json(
             _checked(
                 ctx,
-                ctx["privilege"] + [tools["nft"], "-j", "list", "table", "inet", "linklet"],
+                ctx["privilege"]
+                + [tools["nft"], "-j", "list", "table", "inet", "linklet"],
                 "nftables_permission_required",
                 "Cannot verify the existing Node table ownership.",
             )
         )
-        expected = f"Linklet Node v1 organization={ctx['organization']} worker={worker_id}"
+        expected = (
+            f"Linklet Node v1 organization={ctx['organization']} worker={worker_id}"
+        )
         if (
             worker_id is None
             or not isinstance(tables, dict)
@@ -809,7 +879,11 @@ def _native_scope(ctx: dict, worker_id: str | None) -> None:
             "invalid_network_inventory", "ip returned an invalid interface inventory."
         )
     if (
-        any(link.get("ifname") == ctx["interface"] for link in links if isinstance(link, dict))
+        any(
+            link.get("ifname") == ctx["interface"]
+            for link in links
+            if isinstance(link, dict)
+        )
         and not exists
     ):
         raise LocalWorkerError(
@@ -846,7 +920,9 @@ def _native_scope(ctx: dict, worker_id: str | None) -> None:
         egress = _egress(candidates.pop())
     if egress is not None:
         matching = [
-            link for link in links if isinstance(link, dict) and link.get("ifname") == egress
+            link
+            for link in links
+            if isinstance(link, dict) and link.get("ifname") == egress
         ]
         if (
             len(matching) != 1
@@ -870,13 +946,86 @@ def _native_scope(ctx: dict, worker_id: str | None) -> None:
             "IPv4 forwarding returned an unsupported value; it was not modified.",
         )
     ctx["forwarding_enabled"] = forwarding.stdout.strip() == "1"
-    if not ctx["forwarding_enabled"] and ctx["options"].get("enable_forwarding") is not True:
+    if (
+        not ctx["forwarding_enabled"]
+        and ctx["options"].get("enable_forwarding") is not True
+    ):
         raise LocalWorkerError(
             "ipv4_forwarding_disabled",
             "IPv4 forwarding is disabled in the native worker namespace. Configure it administratively or explicitly use --enable-forwarding; no host sysctl was silently changed.",
         )
-    if not exists:
+    owned_port = False
+    if exists:
+        ports = _checked(
+            ctx,
+            ctx["privilege"] + [tools["wg"], "show", "all", "listen-port"],
+            "invalid_network_inventory",
+            "Cannot inspect public WireGuard listen-port ownership; private-key dumps are never used.",
+        )
+        try:
+            for line in ports.stdout.splitlines():
+                name, number = line.split()
+                number = int(number)
+                if not 0 <= number <= 65535:
+                    raise ValueError
+                if number == ctx["port"]:
+                    if name != ctx["interface"]:
+                        raise LocalWorkerError(
+                            "wg_port_unavailable",
+                            "Another WireGuard interface owns the requested UDP port. Choose a different gateway port; the existing interface was not stopped.",
+                        )
+                    owned_port = True
+        except ValueError:
+            raise LocalWorkerError(
+                "invalid_network_inventory",
+                "WireGuard returned invalid public listen-port metadata.",
+            ) from None
+    if not owned_port:
         _check_udp_port(ctx["port"])
+
+
+def _cleanup_failed_container(ctx: dict, argv: list[str]) -> None:
+    if argv[:2] != [ctx.get("docker"), "run"] or "--name" not in argv:
+        return
+    name = argv[argv.index("--name") + 1]
+    if not re.fullmatch(
+        r"linklet-(?:probe|diagnose|inspect|enroll)-[0-9a-f]{32}", name
+    ):
+        return
+    kwargs = {
+        "cwd": str(ctx["root"]),
+        "env": ctx["process_env"],
+        "input": None,
+        "text": True,
+        "capture_output": True,
+        "timeout": 10,
+        "check": False,
+    }
+    try:
+        result = ctx["runner"](
+            [ctx["docker"], "container", "inspect", name, "--format", "{{json .}}"],
+            **kwargs,
+        )
+        if result.returncode:
+            return
+        metadata = _json(result)
+        if not isinstance(metadata, dict):
+            return
+        labels = metadata.get("Config", {}).get("Labels")
+        identifier = metadata.get("Id")
+        if (
+            metadata.get("Name") != "/" + name
+            or not isinstance(labels, dict)
+            or labels.get(_INSTANCE_LABEL) != ctx["instance"]
+            or labels.get(_ORGANIZATION_LABEL) != ctx["organization"]
+            or not isinstance(identifier, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", identifier)
+        ):
+            return
+        # Stop the immutable ID, not a name that another container could subsequently use.
+        ctx["runner"]([ctx["docker"], "stop", "--time", "5", identifier], **kwargs)
+    except (OSError, subprocess.SubprocessError, RuntimeError, AttributeError):
+        pass
 
 
 def _docker_failure(result, stage: str) -> LocalWorkerError:
@@ -908,10 +1057,15 @@ def _docker_failure(result, stage: str) -> LocalWorkerError:
 
 
 def _docker(
-    ctx: dict, *args: str, input: str | None = None, timeout: int = 30, stage: str = "runtime"
+    ctx: dict,
+    *args: str,
+    input: str | None = None,
+    timeout: int = 30,
+    stage: str = "runtime",
 ):
     result = _invoke(ctx, [ctx["docker"], *args], input=input, timeout=timeout)
     if result.returncode:
+        _cleanup_failed_container(ctx, [ctx["docker"], *args])
         raise _docker_failure(result, stage) from None
     return result
 
@@ -937,10 +1091,16 @@ def _docker_probe(
         "--read-only",
         "--sysctl",
         "net.ipv4.ip_forward=1",
+        "--label",
+        f"{_INSTANCE_LABEL}={ctx['instance']}",
+        "--label",
+        f"{_ORGANIZATION_LABEL}={ctx['organization']}",
     ]
     if input is not None:
         argv.append("--interactive")
-    return _docker(ctx, *argv, "--entrypoint", tool, ctx["image"], *args, input=input, stage=stage)
+    return _docker(
+        ctx, *argv, "--entrypoint", tool, ctx["image"], *args, input=input, stage=stage
+    )
 
 
 def _prepare_docker(ctx: dict) -> list[str]:
@@ -955,6 +1115,27 @@ def _prepare_docker(ctx: dict) -> list[str]:
             "The parent must install/provide Docker with an operational Linux engine. Virtualization/license acceptance/reboot require explicit user action.",
         )
     ctx["docker"] = str(docker)
+    endpoint = ctx["process_env"].get("DOCKER_HOST")
+    if not endpoint:
+        connection = _json(
+            _docker(ctx, "context", "inspect", "--format", "{{json .Endpoints.docker}}")
+        )
+        endpoint = connection.get("Host") if isinstance(connection, dict) else None
+    if not isinstance(endpoint, str) or not (
+        (
+            endpoint.startswith("unix:///")
+            and "?" not in endpoint
+            and "#" not in endpoint
+        )
+        or (
+            ctx["system"] == "Windows"
+            and re.fullmatch(r"npipe:/{2,}\./pipe/[^?#]+", endpoint)
+        )
+    ):
+        raise LocalWorkerError(
+            "docker_local_engine_required",
+            "Same-machine Node requires a local Docker Unix socket or local Windows named pipe. Select Docker Desktop/Colima/local Linux context; remote SSH/TCP engines are not silently used.",
+        )
     info = _json(_docker(ctx, "info", "--format", "{{json .}}"))
     if not isinstance(info, dict) or info.get("OSType") != "linux":
         raise LocalWorkerError(
@@ -995,10 +1176,13 @@ def _prepare_docker(ctx: dict) -> list[str]:
         )
     if ctx["options"].get("check_only"):
         return []
-    ctx["api_ca"] = _public_ca(ctx["options"].get("api_ca"))
+    ctx["api_ca"] = (
+        _public_ca(ctx["options"]["api_ca"]) if ctx["options"].get("api_ca") else None
+    )
     worker_ca = _public_ca(ctx["options"].get("worker_ca"))
     server = urlsplit(ctx["server_url"])
-    certificate = str(ctx["state"] / "listener.pem")
+    certificate = _public_ca(ctx["state"] / "listener.pem")
+    api_certificate = _public_ca(ctx["options"].get("api_certificate") or certificate)
     verified = _json(
         _checked(
             ctx,
@@ -1009,8 +1193,11 @@ def _prepare_docker(ctx: dict) -> list[str]:
                 certificate,
                 worker_ca,
                 worker.hostname,
-                ctx["api_ca"],
+                api_certificate,
+                ctx["api_ca"] or "",
                 server.hostname,
+                ctx["options"].get("connect_host") or "127.0.0.1",
+                str(server.port or 443),
             ],
             "docker_tls_preflight_failed",
             "Could not validate the backend's public listener certificate against the requested CA and Docker hostname.",
@@ -1019,11 +1206,18 @@ def _prepare_docker(ctx: dict) -> list[str]:
     if verified != {"worker_tls_valid": True, "api_tls_valid": True}:
         raise LocalWorkerError(
             "docker_tls_hostname_mismatch",
-            "The public API/worker certificate must be currently valid, issued by the supplied CA, and contain the actual Docker host DNS/IP SAN. Preserve the CA/Node identity; configure the listener leaf explicitly, never --insecure.",
+            "The worker certificate must match its pinned CA/SAN. API HTTPS must validate its actual separate certificate, CA/system roots and Docker DNS/IP SAN. Preserve CA/Node identity; configure the public leaf/CA explicitly, never --insecure.",
         )
     tag = "linklet-node-launcher:" + uuid.UUID(ctx["instance"]).hex
     _docker(
-        ctx, "build", "--file", "deploy/docker/node.Dockerfile", "--tag", tag, ".", timeout=1800
+        ctx,
+        "build",
+        "--file",
+        "deploy/docker/node.Dockerfile",
+        "--tag",
+        tag,
+        ".",
+        timeout=1800,
     )
     image = _docker(ctx, "image", "inspect", tag, "--format", "{{.Id}}")
     digest = image.stdout.strip()
@@ -1034,7 +1228,21 @@ def _prepare_docker(ctx: dict) -> list[str]:
         )
     ctx["image"] = digest
     diagnose = _json(
-        _docker(ctx, "run", "--rm", "--network=none", "--cap-drop=ALL", ctx["image"], "diagnose")
+        _docker(
+            ctx,
+            "run",
+            "--rm",
+            "--name",
+            "linklet-diagnose-" + uuid.uuid4().hex,
+            "--label",
+            f"{_INSTANCE_LABEL}={ctx['instance']}",
+            "--label",
+            f"{_ORGANIZATION_LABEL}={ctx['organization']}",
+            "--network=none",
+            "--cap-drop=ALL",
+            ctx["image"],
+            "diagnose",
+        )
     )
     if (
         not isinstance(diagnose, dict)
@@ -1064,7 +1272,9 @@ def _prepare_docker(ctx: dict) -> list[str]:
                 "docker_forwarding_unavailable",
                 "Docker must support IPv4 forwarding scoped to the container network namespace; no host-global sysctl fallback is used.",
             )
-        ctx["egress"] = ctx["egress"] or ("eth0" if ctx["forwarding"] == "snat" else None)
+        ctx["egress"] = ctx["egress"] or (
+            "eth0" if ctx["forwarding"] == "snat" else None
+        )
         if ctx["egress"]:
             links = _json(
                 _docker_probe(
@@ -1095,8 +1305,13 @@ def _prepare_docker(ctx: dict) -> list[str]:
     elif ctx["forwarding"] == "snat":
         ctx["egress"] = ctx["egress"] or "eth0"
     volume = "linklet-node-" + uuid.UUID(ctx["instance"]).hex
-    ownership = _invoke(ctx, [ctx["docker"], "volume", "inspect", volume, "--format", "{{json .}}"])
-    labels = {_INSTANCE_LABEL: ctx["instance"], _ORGANIZATION_LABEL: ctx["organization"]}
+    ownership = _invoke(
+        ctx, [ctx["docker"], "volume", "inspect", volume, "--format", "{{json .}}"]
+    )
+    labels = {
+        _INSTANCE_LABEL: ctx["instance"],
+        _ORGANIZATION_LABEL: ctx["organization"],
+    }
     if ownership.returncode:
         if "no such volume" not in (ownership.stderr or "").lower():
             raise _docker_failure(ownership, "runtime")
@@ -1115,7 +1330,9 @@ def _prepare_docker(ctx: dict) -> list[str]:
     if (
         not isinstance(owned, dict)
         or owned.get("Name") != volume
-        or any(owned.get("Labels", {}).get(key) != value for key, value in labels.items())
+        or any(
+            owned.get("Labels", {}).get(key) != value for key, value in labels.items()
+        )
     ):
         raise LocalWorkerError(
             "foreign_worker_volume",
@@ -1132,6 +1349,10 @@ def _prepare_docker(ctx: dict) -> list[str]:
         "--security-opt=no-new-privileges:true",
         "--read-only",
         "--user=0:0",
+        "--label",
+        f"{_INSTANCE_LABEL}={ctx['instance']}",
+        "--label",
+        f"{_ORGANIZATION_LABEL}={ctx['organization']}",
         "--mount",
         f"type=volume,source={volume},target={_NODE_STATE}",
         "--tmpfs",
@@ -1144,7 +1365,9 @@ def _prepare_docker(ctx: dict) -> list[str]:
     return common
 
 
-def prepare_local_worker(options: dict, env: dict[str, str], console_python: str, runner) -> dict:
+def prepare_local_worker(
+    options: dict, env: dict[str, str], console_python: str, runner
+) -> dict:
     """Prepare, but do not start, the optional Node. Tokens cross stdin only.
 
     Missing packages raise LocalWorkerError. The parent installs explicitly requested
@@ -1155,7 +1378,10 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
     expected_worker = ownership.get("worker_id")
     if expected_worker is not None:
         expected_worker = _uuid(expected_worker, "backend worker_id")
-    if ownership.get("status") == "revoked" or ownership.get("control_status") == "worker_revoked":
+    if (
+        ownership.get("status") == "revoked"
+        or ownership.get("control_status") == "worker_revoked"
+    ):
         raise LocalWorkerError(
             "managed_worker_revoked",
             "The managed worker is revoked; preserve its private identity and use explicit administrator recovery, not automatic replacement enrollment.",
@@ -1224,7 +1450,9 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
     worker_id = metadata["worker_id"]
     if worker_id != expected_worker:
         raise LocalWorkerError(
-            "managed_worker_identity_missing" if worker_id is None else "worker_ownership_mismatch",
+            "managed_worker_identity_missing"
+            if worker_id is None
+            else "worker_ownership_mismatch",
             "Backend ownership and protected Node identity do not agree. Restore the managed credentials/metadata explicitly; a replacement worker/token was not created.",
         )
     if worker_id is None:
@@ -1256,12 +1484,15 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
                 "--name",
                 "linklet-enroll-" + uuid.uuid4().hex,
                 "--interactive",
-                "--cap-add=DAC_READ_SEARCH",
-                "--mount",
-                f"type=bind,source={ctx['api_ca']},target=/run/linklet-api-ca.pem,readonly",
-                ctx["image"],
             ]
-            enrollment += ["--enrollment-ca", "/run/linklet-api-ca.pem"]
+            if ctx["api_ca"]:
+                enrollment_node += [
+                    "--cap-add=DAC_READ_SEARCH",
+                    "--mount",
+                    f"type=bind,source={ctx['api_ca']},target=/run/linklet-api-ca.pem,readonly",
+                ]
+                enrollment += ["--enrollment-ca", "/run/linklet-api-ca.pem"]
+            enrollment_node.append(ctx["image"])
         else:
             enrollment_node = node
             if options.get("api_ca"):
@@ -1273,7 +1504,7 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
                 ctx,
                 enrollment_node + enrollment,
                 "worker_enrollment_failed",
-                "Node enrollment failed or was ambiguous. Preserve pending/managed identity; rerun ownership inspection or use explicit administrator recovery, never delete state to retry.",
+                "Node enrollment failed or was ambiguous. Check routing, API TLS SAN/CA (Docker has its own system roots), and token lifecycle. Preserve pending/managed identity; never delete state to retry.",
                 input=token + "\n",
                 timeout=45,
             )
@@ -1340,6 +1571,8 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
         "run",
         "--state-dir",
         ctx["node_state"],
+        "--worker-url",
+        ctx["worker_url"],
         "--forwarding-mode",
         ctx["forwarding"],
         "--heartbeat-seconds",
@@ -1356,10 +1589,6 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
         command = common + [
             "--name",
             container,
-            "--label",
-            f"{_INSTANCE_LABEL}={ctx['instance']}",
-            "--label",
-            f"{_ORGANIZATION_LABEL}={ctx['organization']}",
             "--stop-signal=SIGINT",
             "--stop-timeout=20",
         ]
@@ -1380,20 +1609,22 @@ def prepare_local_worker(options: dict, env: dict[str, str], console_python: str
         if not ctx["forwarding_enabled"]:
             _checked(
                 ctx,
-                ctx["privilege"] + [ctx["tools"]["sysctl"], "-w", "net.ipv4.ip_forward=1"],
+                ctx["privilege"]
+                + [ctx["tools"]["sysctl"], "-w", "net.ipv4.ip_forward=1"],
                 "forwarding_enable_failed",
                 "The explicitly requested native IPv4 forwarding change failed; no unsupported/global fallback was attempted.",
             )
             enabled = _checked(
                 ctx,
-                ctx["privilege"] + [ctx["tools"]["sysctl"], "-n", "net.ipv4.ip_forward"],
+                ctx["privilege"]
+                + [ctx["tools"]["sysctl"], "-n", "net.ipv4.ip_forward"],
                 "forwarding_enable_failed",
-                "Could not verify the explicitly requested native forwarding change.",
+                "The explicit native namespace forwarding change was issued but could not be verified. It is not silently rolled back; inspect net.ipv4.ip_forward administratively.",
             )
             if enabled.stdout.strip() != "1":
                 raise LocalWorkerError(
                     "forwarding_enable_failed",
-                    "The native namespace did not acknowledge IPv4 forwarding; Node was not started.",
+                    "The native namespace did not acknowledge IPv4 forwarding; Node was not started and the explicit change was not silently rolled back.",
                 )
             ctx["warnings"].append(
                 "Explicit --enable-forwarding changed net.ipv4.ip_forward=1 in the current native network namespace. This non-persistent setting remains enabled on shutdown; no foreign sysctl settings are restored or overwritten."
@@ -1439,7 +1670,10 @@ def wait_local_worker(
     """One safe readiness check; the parent's supervisor owns deadlines/process polling."""
     ctx = _options(options, env, console_python, runner)
     value = _backend(ctx, "launcher-worker-status")
-    if value.get("worker_id") != prepared["worker_id"] or value.get("vpn_id") != prepared["vpn_id"]:
+    if (
+        value.get("worker_id") != prepared["worker_id"]
+        or value.get("vpn_id") != prepared["vpn_id"]
+    ):
         raise LocalWorkerError(
             "worker_ownership_mismatch",
             "Worker readiness metadata no longer matches the prepared owned worker/VPN.",
@@ -1452,19 +1686,19 @@ def wait_local_worker(
         try:
             key = base64.b64decode(public_key, validate=True)
             valid_key = (
-                len(key) == 32 and key != bytes(32) and base64.b64encode(key).decode() == public_key
+                len(key) == 32
+                and key != bytes(32)
+                and base64.b64encode(key).decode() == public_key
             )
         except ValueError:
             pass
-    last_seen = value.get("last_seen_at")
-    if isinstance(last_seen, str):
-        try:
-            seen_at = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
-            last_seen = seen_at.timestamp() if seen_at.tzinfo is not None else None
-        except ValueError:
-            last_seen = None
+    try:
+        seen_at = datetime.fromisoformat(value["last_seen_at"])
+        last_seen = seen_at.timestamp() if seen_at.tzinfo is not None else None
+    except (KeyError, ValueError, TypeError, AttributeError):
+        last_seen = None
     fresh = (
-        type(last_seen) in {int, float}
+        last_seen is not None
         and prepared["ready_after"] <= last_seen <= datetime.now(UTC).timestamp() + 5
     )
     ready = (
@@ -1498,4 +1732,8 @@ def wait_local_worker(
         r"[a-z][a-z0-9_]{0,79}", value["error_code"]
     ):
         status["error_code"] = value["error_code"]
-    return {"ready": ready, "expected_revision": prepared["desired_revision"], "status": status}
+    return {
+        "ready": ready,
+        "expected_revision": prepared["desired_revision"],
+        "status": status,
+    }

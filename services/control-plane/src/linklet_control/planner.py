@@ -501,8 +501,13 @@ def rollback(session: Session, runtime, plan: ConnectionPlan, error_code: str) -
 
 
 def invalidate_plans(
-    session: Session, runtime, organization_id: str, code: str = "authorization_changed",
-    *, user_id: str | None = None, vpn_id: str | None = None,
+    session: Session,
+    runtime,
+    organization_id: str,
+    code: str = "authorization_changed",
+    *,
+    user_id: str | None = None,
+    vpn_id: str | None = None,
 ) -> None:
     active = list(
         session.scalars(
@@ -515,7 +520,11 @@ def invalidate_plans(
     if user_id is not None:
         active = [plan for plan in active if plan.user_id == user_id]
     if vpn_id is not None:
-        active = [plan for plan in active if any(gateway["vpn_id"] == vpn_id for gateway in plan.candidate.get("gateways", []))]
+        active = [
+            plan
+            for plan in active
+            if any(gateway["vpn_id"] == vpn_id for gateway in plan.candidate.get("gateways", []))
+        ]
     affected = set()
     for plan in active:
         plan.status = "revocation_pending"

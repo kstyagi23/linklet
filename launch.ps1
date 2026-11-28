@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $forwardArguments = [string[]] @($args)
 $rootDirectory = $PSScriptRoot
+$secretEnvironmentNames = @('LINKLET_BOOTSTRAP_PASSWORD', 'LINKLET_LAUNCH_ADMIN_PASSWORD', 'INSECURE_PASS')
 
 function ConvertTo-NativeArgument {
     param([AllowEmptyString()][string] $Value)
@@ -31,7 +32,7 @@ function Invoke-ForegroundChild {
     # native splatting. Apply the CRT quoting rules once, without shell evaluation.
     $quoted = [string[]] @($Arguments | ForEach-Object { ConvertTo-NativeArgument $_ })
     $start.Arguments = [string]::Join(' ', $quoted)
-    $start.WorkingDirectory = $rootDirectory
+    $start.WorkingDirectory = (Get-Location).ProviderPath
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $false
     $start.RedirectStandardOutput = $Capture
@@ -40,7 +41,11 @@ function Invoke-ForegroundChild {
     $start.EnvironmentVariables['PYTHON_MANAGER_AUTOMATIC_INSTALL'] = 'false'
     if ($Capture) {
         foreach ($key in @($start.EnvironmentVariables.Keys)) {
-            if ($key -match 'PASSWORD|TOKEN|SECRET|CREDENTIAL' -or $key -in @('PYTHONHOME', 'PYTHONPATH', 'NODE_OPTIONS')) {
+            $uri = $null
+            $credentialUrl = [Uri]::TryCreate($start.EnvironmentVariables[$key], [UriKind]::Absolute, [ref] $uri) -and $uri.UserInfo
+            if ($key -match 'PASSWORD|TOKEN|SECRET|CREDENTIAL|(^|_)KEY($|_)' -or
+                $key -like 'LINKLET_*' -or $key -in $secretEnvironmentNames -or $credentialUrl -or
+                $key -in @('PYTHONHOME', 'PYTHONPATH', 'NODE_OPTIONS', 'ESBUILD_BINARY_PATH')) {
                 $start.EnvironmentVariables.Remove($key)
             }
         }
@@ -147,6 +152,7 @@ try {
     foreach ($argument in $forwardArguments) {
         if ($valueFor) {
             if ($valueFor -eq 'python') { $pythonOverride = $argument }
+            if ($valueFor -eq 'password-env') { $secretEnvironmentNames += $argument }
             $valueFor = $null
             continue
         }
@@ -163,6 +169,8 @@ try {
             '--python' { $valueFor = 'python'; continue }
         }
         if ($argument.StartsWith('--python=')) { $pythonOverride = $argument.Substring(9) }
+        elseif ($argument.StartsWith('--default-admin-password-env=')) { $secretEnvironmentNames += $argument.Substring(29) }
+        elseif ($argument -eq '--default-admin-password-env') { $valueFor = 'password-env' }
         elseif ($argument -in $valueOptions) { $valueFor = 'value' }
         elseif ($argument -notin $plainOptions -and $argument -notlike '--*=*' -and
                 $argument -notin @('-h', '--help', '--no-install', '--no-system-install', '--check-only', '--yes',

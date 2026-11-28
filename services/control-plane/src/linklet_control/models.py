@@ -477,7 +477,9 @@ class LauncherRegistry(Base):
 
 class LauncherDefaultAdmin(Base):
     __tablename__ = "launcher_default_admins"
-    organization_id: Mapped[str] = mapped_column(String(36), ForeignKey("organizations.id"), primary_key=True)
+    organization_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organizations.id"), primary_key=True
+    )
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"))
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
     updated_at: Mapped[float] = mapped_column(Float, default=time.time)
@@ -507,5 +509,7 @@ class LauncherWorker(Tenant, Base):
             ["vpns.id", "vpns.worker_id", "vpns.organization_id"],
             name="fk_launcher_gateway_worker",
         ),
-        CheckConstraint("vpn_id IS NULL OR worker_id IS NOT NULL", name="ck_launcher_gateway_requires_worker"),
+        CheckConstraint(
+            "vpn_id IS NULL OR worker_id IS NOT NULL", name="ck_launcher_gateway_requires_worker"
+        ),
     )
