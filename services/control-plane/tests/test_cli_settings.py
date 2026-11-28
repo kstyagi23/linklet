@@ -569,6 +569,24 @@ def test_insecure_pass_explicit_development_override_allows_short_password_and_l
     assert result.returncode == 0
     assert json.loads(result.stdout)["insecure_password_override"] is True
     assert variables["LINKLET_BOOTSTRAP_PASSWORD"] not in result.stdout + result.stderr
+    variables["LINKLET_BOOTSTRAP_PASSWORD"] = "different"
+    repeated = execute(
+        program,
+        [
+            "bootstrap",
+            "--email",
+            "admin@example.com",
+            "--display-name",
+            "Local Admin",
+            "--organization-name",
+            "Development",
+        ],
+        tmp_path,
+        variables,
+    )
+    assert repeated.returncode == 2
+    assert json.loads(repeated.stderr)["error"]["code"] == "bootstrap_user_exists"
+    assert variables["LINKLET_BOOTSTRAP_PASSWORD"] not in repeated.stdout + repeated.stderr
     settings = Settings(
         environment="development",
         database_url=variables["LINKLET_DATABASE_URL"],

@@ -50,3 +50,5 @@ The CLI now reports safe field-specific bootstrap validation hints instead of hi
 - Focused bootstrap regression selection: 9 passed, including password boundaries, secret redaction, interactive prompt, malformed owner details, and duplicate-account protection.
 - Full backend regression suite after the change: 98 passed, 1 explicitly skipped PostgreSQL-only test, 1 third-party HTTPX deprecation warning.
 - Updated CLI and tests passed Ruff lint/format checks. User development state was inspected read-only; no owner was created or overwritten during diagnosis.
+
+The follow-up `INSECURE_PASS=true` / `1` option relaxes only development bootstrap to nonempty 1-128 character passwords. API registration and Argon2 hashing are unchanged; production rejects the override before requesting a password or accessing the database. The full backend suite after this addition passed 113 tests with 1 explicit PostgreSQL-only skip; the 24-case focused selection covered truth values, prompt behavior, login without the flag, unchanged registration policy, and existing-account protection.
