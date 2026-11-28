@@ -23,6 +23,7 @@ def test_generated_openapi_matches_running_http_contract(env):
         "/api/v1/connection-plans",
         "/api/v1/admin/users",
         "/api/v1/admin/workers",
+        "/api/v1/admin/network-activity",
         "/api/v1/auth/mfa/setup",
     ):
         operation = next(value for key, value in paths[path].items() if key in {"get", "post"})
@@ -59,3 +60,30 @@ def test_schema_has_no_private_client_keys_or_forwarded_certificate_worker_route
         assert "private_key" not in model.get("properties", {}), name
     assert "/api/v1/workers/enroll" in schema["paths"]
     assert all("/worker/v1/" not in path for path in schema["paths"])
+
+
+def test_network_activity_and_traffic_contract_are_bounded_allowlists(env):
+    schema = env.client.get("/openapi.json").json()
+    models = schema["components"]["schemas"]
+    operation = schema["paths"]["/api/v1/admin/network-activity"]["get"]
+    limit = next(parameter for parameter in operation["parameters"] if parameter["name"] == "limit")
+    assert limit["schema"]["default"] == 100
+    assert limit["schema"]["maximum"] == 200
+    assert models["NetworkActivity"]["properties"]["devices"]["maxItems"] == 200
+    assert models["NetworkActivity"]["properties"]["plans"]["maxItems"] == 400
+    assert models["NetworkActivity"]["properties"]["vpns"]["maxItems"] == 512
+    assert "traffic" in models["ClientHeartbeat"]["properties"]
+    assert "traffic" not in models["ClientHeartbeat"]["required"]
+    assert models["TrafficSample"]["properties"]["peers"]["maxItems"] == 16
+    assert models["TrafficSample"]["properties"]["sample_tick_ms"]["maximum"] == 9007199254740991
+    for name in (
+        "NetworkActivity", "NetworkActivityDevice", "NetworkActivityVPN", "NetworkActivityPlan",
+        "TrafficSample", "TrafficSampleWithReceivedAt", "TrafficPeerSample",
+    ):
+        assert models[name]["additionalProperties"] is False
+        assert not set(models[name]["properties"]) & {
+            "public_key", "server_public_key", "endpoint", "candidate", "local_subnets",
+            "worker_requirements", "raw_plan", "signature", "token", "snapshots", "resources",
+        }
+    assert models["TrafficPeerSample"]["properties"]["rx_bytes"]["type"] == "string"
+    assert models["TrafficPeerSample"]["properties"]["tx_bytes"]["type"] == "string"

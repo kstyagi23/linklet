@@ -1,7 +1,8 @@
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub type Result<T> = std::result::Result<T, ConnectError>;
@@ -215,7 +216,7 @@ pub struct DeviceView {
     pub status: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Status {
     pub schema_version: u32,
@@ -295,10 +296,68 @@ pub struct PeerDiagnostics {
     pub tx_bytes: u64,
 }
 
+pub const MAX_TRAFFIC_PEERS: usize = 16;
+pub const MAX_SAMPLE_TICK_MS: u64 = 9_007_199_254_740_991;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerTraffic {
+    pub vpn_id: Uuid,
+    pub last_handshake_at: Option<DateTime<Utc>>,
+    pub rx_bytes: String,
+    pub tx_bytes: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrafficSnapshot {
+    pub schema_version: u32,
+    pub plan_id: Uuid,
+    pub counter_epoch: Uuid,
+    pub sampled_at: DateTime<Utc>,
+    pub sample_tick_ms: u64,
+    pub peers: Vec<PeerTraffic>,
+}
+
+impl TrafficSnapshot {
+    pub(crate) fn valid_for_plan(&self, plan_id: &str) -> bool {
+        let now = Utc::now();
+        let mut ids = std::collections::BTreeSet::new();
+        self.schema_version == 1
+            && Uuid::parse_str(plan_id).is_ok_and(|id| id == self.plan_id)
+            && self.sample_tick_ms <= MAX_SAMPLE_TICK_MS
+            && !self.peers.is_empty()
+            && self.peers.len() <= MAX_TRAFFIC_PEERS
+            && (1970..=9999).contains(&self.sampled_at.year())
+            && self.sampled_at >= now - chrono::Duration::seconds(30)
+            && self.sampled_at <= now + chrono::Duration::seconds(5)
+            && self.peers.iter().all(|peer| {
+                ids.insert(peer.vpn_id)
+                    && valid_u64_decimal(&peer.rx_bytes)
+                    && valid_u64_decimal(&peer.tx_bytes)
+                    && peer.last_handshake_at.is_none_or(|time| {
+                        time.timestamp() >= 0
+                            && time <= self.sampled_at + chrono::Duration::seconds(5)
+                            && time <= now + chrono::Duration::seconds(5)
+                    })
+            })
+    }
+}
+
+pub(crate) fn valid_u64_decimal(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 20
+        && (value == "0" || !value.starts_with('0'))
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && value.parse::<u64>().is_ok()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Diagnostics {
     pub status: Status,
     pub peers: Vec<PeerDiagnostics>,
     pub native_verified: bool,
+    #[serde(default)]
+    pub traffic: Option<TrafficSnapshot>,
 }

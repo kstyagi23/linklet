@@ -23,13 +23,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ConnectError, Result,
-    adapter::{LocalNetworks, NetworkAdapter, ResolvedPlan, route_contains_ip},
+    adapter::{AdapterDiagnostics, LocalNetworks, NetworkAdapter, ResolvedPlan, route_contains_ip},
     backend::{Backend, DeviceEnrollment, DeviceRecord, Heartbeat, PlanResponse, SelectionInput},
     command::{CommandExecutor, generate_key},
     config::ServiceConfig,
     model::{
         Catalog, ConnectionState, Diagnostics, EnrollRequest, LoginRequest, PeerDiagnostics,
-        SecretString, SelectRequest, Status,
+        SecretString, SelectRequest, Status, TrafficSnapshot,
     },
     store::{DeviceIdentity, ProtectedStore, StoredSession},
 };
@@ -48,6 +48,22 @@ impl ActivePlan {
     fn valid(&self) -> bool {
         self.deadline > Instant::now() && self.signed.plan.expires_at > Utc::now()
     }
+
+    fn same_generation(&self, other: &Self) -> bool {
+        self.deadline == other.deadline
+            && self.applied_at == other.applied_at
+            && self.semantic_hash == other.semantic_hash
+            && self.signed.plan.plan_id == other.signed.plan.plan_id
+            && self.signed.plan.revision == other.signed.plan.revision
+    }
+}
+
+#[derive(Clone)]
+struct CachedDiagnostics {
+    active: ActivePlan,
+    generation: u64,
+    acquired_at: Instant,
+    sample: AdapterDiagnostics,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -69,6 +85,8 @@ pub struct Service {
     session: Mutex<Option<StoredSession>>,
     identity: Mutex<Option<DeviceIdentity>>,
     active: Mutex<Option<ActivePlan>>,
+    diagnostic_cache: Mutex<Option<CachedDiagnostics>>,
+    diagnostic_poll: Mutex<()>,
     desired: Mutex<Vec<String>>,
     pending_plan: Mutex<Option<String>>,
     revocations: Mutex<Vec<PendingRevocation>>,
@@ -148,6 +166,8 @@ impl Service {
             session: Mutex::new(session),
             identity: Mutex::new(identity),
             active: Mutex::new(None),
+            diagnostic_cache: Mutex::new(None),
+            diagnostic_poll: Mutex::new(()),
             desired: Mutex::new(Vec::new()),
             pending_plan: Mutex::new(None),
             revocations: Mutex::new(revocations),
@@ -1148,42 +1168,109 @@ impl Service {
     }
 
     pub async fn diagnostics(&self) -> Result<Diagnostics> {
-        let active = self.active.lock().await.clone();
-        let peers = if let Some(active) = &active {
-            if !active.valid() {
-                Vec::new()
-            } else {
-                self.adapter
-                    .diagnostics(&active.signed.plan)
-                    .await
-                    .map_err(|_| ConnectError::new("diagnostics_unavailable"))?
-            }
-        } else {
-            Vec::new()
-        };
-        if let Some(active) = active {
-            let still_current = self.active.lock().await.as_ref().is_some_and(|p| {
-                p.signed.plan.plan_id == active.signed.plan.plan_id
-                    && p.deadline == active.deadline
-                    && p.valid()
-            });
-            if still_current {
-                self.update_handshake_state(&active, &peers).await;
-                return Ok(Diagnostics {
-                    status: self.status().await,
-                    peers,
-                    native_verified: false,
-                });
-            }
+        match self.collect_diagnostics(true).await {
+            Ok(diagnostics) => Ok(diagnostics),
+            Err(_) => Ok(self.empty_diagnostics().await),
         }
-        Ok(Diagnostics {
+    }
+
+    async fn empty_diagnostics(&self) -> Diagnostics {
+        Diagnostics {
             status: self.status().await,
             peers: Vec::new(),
             native_verified: false,
+            traffic: None,
+        }
+    }
+
+    async fn collect_diagnostics(&self, reuse_cache: bool) -> Result<Diagnostics> {
+        let generation = self.generation.load(Ordering::SeqCst);
+        let Some(active) = self.active.lock().await.clone().filter(ActivePlan::valid) else {
+            return Ok(self.empty_diagnostics().await);
+        };
+        let cached = self.diagnostic_cache.lock().await.clone().filter(|cached| {
+            cached.generation == generation
+                && cached.active.same_generation(&active)
+                && cached.acquired_at.elapsed()
+                    < Duration::from_secs(if reuse_cache { 3 } else { 1 })
+                && cached.sample.traffic.as_ref().is_some_and(|traffic| {
+                    self.adapter.counter_epoch() == Some(traffic.counter_epoch)
+                })
+        });
+        let sample = if let Some(cached) = cached {
+            cached.sample
+        } else {
+            let Ok(_poll) = self.diagnostic_poll.try_lock() else {
+                return Ok(self.empty_diagnostics().await);
+            };
+            let sample = self
+                .adapter
+                .diagnostics_snapshot(&active.signed.plan)
+                .await;
+            let sample = match sample {
+                Ok(sample) => sample,
+                Err(_) => {
+                    *self.diagnostic_cache.lock().await = None;
+                    return Err(ConnectError::new("diagnostics_unavailable"));
+                }
+            };
+            if !self.config.simulation && sample.traffic.is_some() {
+                *self.diagnostic_cache.lock().await = Some(CachedDiagnostics {
+                    active: active.clone(),
+                    generation,
+                    acquired_at: Instant::now(),
+                    sample: sample.clone(),
+                });
+            }
+            sample
+        };
+        let status = self
+            .update_handshake_state(&active, &sample.peers, generation)
+            .await;
+        let still_current = self
+            .active
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|current| current.same_generation(&active) && current.valid());
+        if !still_current
+            || self.generation.load(Ordering::SeqCst) != generation
+            || status.plan_id.as_ref() != Some(&active.signed.plan.plan_id)
+            || status.revision != Some(active.signed.plan.revision)
+            || status.expires_at != Some(active.signed.plan.expires_at)
+            || sample.traffic.as_ref().is_some_and(|traffic| {
+                self.adapter.counter_epoch() != Some(traffic.counter_epoch)
+            })
+        {
+            return Ok(self.empty_diagnostics().await);
+        }
+        let traffic = sample.traffic.filter(|traffic| {
+            !self.config.simulation
+                && !status.simulation
+                && !status.operation_pending
+                && traffic.valid_for_plan(&active.signed.plan.plan_id)
+                && traffic.sampled_at < active.signed.plan.expires_at
+                && traffic.peers.len() == active.signed.plan.gateways.len()
+                && traffic.peers.iter().all(|peer| {
+                    active.signed.plan.gateways.iter().any(|gateway| {
+                        uuid::Uuid::parse_str(&gateway.vpn_id).ok() == Some(peer.vpn_id)
+                    })
+                })
+        });
+        Ok(Diagnostics {
+            status,
+            peers: sample.peers,
+            native_verified: false,
+            traffic,
         })
     }
 
-    async fn update_handshake_state(&self, active: &ActivePlan, peers: &[PeerDiagnostics]) {
+    async fn update_handshake_state(
+        &self,
+        active: &ActivePlan,
+        peers: &[PeerDiagnostics],
+        generation: u64,
+    ) -> Status {
         let now = Utc::now();
         let recent = peers
             .iter()
@@ -1196,8 +1283,15 @@ impl Service {
             })
             .count();
         let mut status = self.status.write().await;
-        if status.operation_pending || status.error.is_some() {
-            return;
+        if status.operation_pending
+            || status.error.is_some()
+            || self.generation.load(Ordering::SeqCst) != generation
+            || !active.valid()
+            || status.plan_id.as_ref() != Some(&active.signed.plan.plan_id)
+            || status.revision != Some(active.signed.plan.revision)
+            || status.expires_at != Some(active.signed.plan.expires_at)
+        {
+            return status.clone();
         }
         status.state = if self.config.simulation {
             ConnectionState::Disconnected
@@ -1212,6 +1306,40 @@ impl Service {
             ConnectionState::Connecting
         };
         status.reachability = "unchecked".to_owned();
+        status.clone()
+    }
+
+    async fn heartbeat_traffic(
+        &self,
+        diagnostics: &Diagnostics,
+        status: &Status,
+        generation: u64,
+        acquired_at: Instant,
+    ) -> Option<TrafficSnapshot> {
+        let traffic = diagnostics.traffic.as_ref()?;
+        if self.config.simulation
+            || diagnostics.status != *status
+            || self.status().await != *status
+            || acquired_at.elapsed() > Duration::from_secs(3)
+        {
+            return None;
+        }
+        let current = self.active.lock().await.as_ref().is_some_and(|active| {
+            active.valid()
+                && status.plan_id.as_ref() == Some(&active.signed.plan.plan_id)
+                && status.revision == Some(active.signed.plan.revision)
+                && status.expires_at == Some(active.signed.plan.expires_at)
+                && traffic.valid_for_plan(&active.signed.plan.plan_id)
+                && traffic.sampled_at < active.signed.plan.expires_at
+        });
+        if current
+            && self.generation.load(Ordering::SeqCst) == generation
+            && self.adapter.counter_epoch() == Some(traffic.counter_epoch)
+        {
+            Some(traffic.clone())
+        } else {
+            None
+        }
     }
 
     pub fn start_monitors(self: &Arc<Self>) -> Vec<JoinHandle<()>> {
@@ -1309,7 +1437,10 @@ impl Service {
             loop {
                 tokio::select! { _ = monitor.stop.cancelled() => break, _ = interval.tick() => {} }
                 if monitor.active.lock().await.is_some() {
-                    if monitor.diagnostics().await.is_err() {
+                    let generation = monitor.generation.load(Ordering::SeqCst);
+                    let diagnostics = monitor.collect_diagnostics(false).await;
+                    let acquired_at = Instant::now();
+                    if diagnostics.is_err() {
                         let mut status = monitor.status.write().await;
                         if !status.operation_pending && status.state == ConnectionState::Connected {
                             status.state = ConnectionState::Degraded;
@@ -1317,17 +1448,34 @@ impl Service {
                     }
                     if let Ok(access) = monitor.access().await {
                         let status = monitor.status().await;
-                        if let Some(device) = status.device {
+                        if let Some(device) = &status.device {
                             let heartbeat = Heartbeat {
-                                device_id: device.id,
-                                plan_id: status.plan_id,
+                                device_id: device.id.clone(),
+                                plan_id: status.plan_id.clone(),
                                 state: status.state,
+                                traffic: None,
                             };
+                            let diagnostics = diagnostics.ok();
                             let _ = monitor
                                 .authenticated(&access, |access| {
                                     let backend = monitor.backend.clone();
-                                    let request = heartbeat.clone();
-                                    async move { backend.heartbeat(&access, &request).await }
+                                    let monitor = monitor.clone();
+                                    let mut request = heartbeat.clone();
+                                    let diagnostics = diagnostics.clone();
+                                    let status = status.clone();
+                                    async move {
+                                        if let Some(diagnostics) = diagnostics {
+                                            request.traffic = monitor
+                                                .heartbeat_traffic(
+                                                    &diagnostics,
+                                                    &status,
+                                                    generation,
+                                                    acquired_at,
+                                                )
+                                                .await;
+                                        }
+                                        backend.heartbeat(&access, &request).await
+                                    }
                                 })
                                 .await;
                         }

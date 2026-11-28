@@ -148,6 +148,7 @@ class Device(Tenant, Base):
     selection_revision: Mapped[int] = mapped_column(Integer, default=0)
     last_seen_at: Mapped[float | None] = mapped_column(Float)
     diagnostic_state: Mapped[str | None] = mapped_column(String(32))
+    traffic_sample: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     __table_args__ = (
         tenant_key(),
         UniqueConstraint("organization_id", "public_key"),

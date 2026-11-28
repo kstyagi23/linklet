@@ -2,22 +2,32 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     net::{IpAddr, Ipv4Addr, SocketAddrV4},
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc, Mutex as StdMutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
-use linklet_core::{ConnectionPlan, validate_connection_plan, validate_initial_adapter};
+use linklet_core::{
+    ConnectionPlan, semantic_plan_hash, validate_connection_plan, validate_initial_adapter,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+use tokio::time::Instant;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
     ConnectError, Result,
     command::{CommandExecutor, CommandSpec, Tool, validate_wg_key},
     config::Platform,
-    model::{PeerDiagnostics, SecretString},
+    model::{
+        MAX_SAMPLE_TICK_MS, MAX_TRAFFIC_PEERS, PeerDiagnostics, PeerTraffic, SecretString,
+        TrafficSnapshot, valid_u64_decimal,
+    },
     store::ProtectedStore,
 };
 
@@ -116,6 +126,21 @@ pub trait NetworkAdapter: Send + Sync {
     async fn apply(&self, plan: &ResolvedPlan, private_key: &SecretString) -> Result<()>;
     async fn remove(&self) -> Result<()>;
     async fn diagnostics(&self, plan: &ConnectionPlan) -> Result<Vec<PeerDiagnostics>>;
+    async fn diagnostics_snapshot(&self, plan: &ConnectionPlan) -> Result<AdapterDiagnostics> {
+        Ok(AdapterDiagnostics {
+            peers: self.diagnostics(plan).await?,
+            traffic: None,
+        })
+    }
+    fn counter_epoch(&self) -> Option<Uuid> {
+        None
+    }
+}
+
+#[derive(Clone)]
+pub struct AdapterDiagnostics {
+    pub peers: Vec<PeerDiagnostics>,
+    pub traffic: Option<TrafficSnapshot>,
 }
 
 pub struct DryRunAdapter {
@@ -174,11 +199,22 @@ struct OwnedTunnel {
     alias: Option<String>,
 }
 
+struct NativeCounters {
+    generation: u64,
+    counter_epoch: Uuid,
+    started_at: Instant,
+    plan_hash: [u8; 32],
+    previous: BTreeMap<String, (u64, u64)>,
+}
+
 pub struct NativeAdapter {
     platform: Platform,
     executor: Arc<dyn CommandExecutor>,
     store: Arc<ProtectedStore>,
     owned: Mutex<Option<OwnedTunnel>>,
+    counter_generation: AtomicU64,
+    counters: StdMutex<Option<NativeCounters>>,
+    diagnostic_poll: Mutex<()>,
     wireguard_go: Option<PathBuf>,
     #[cfg(windows)]
     wireguard_executable: Option<PathBuf>,
@@ -197,6 +233,9 @@ impl NativeAdapter {
             executor,
             store,
             owned: Mutex::new(None),
+            counter_generation: AtomicU64::new(0),
+            counters: StdMutex::new(None),
+            diagnostic_poll: Mutex::new(()),
             wireguard_go,
             #[cfg(windows)]
             wireguard_executable: _wireguard_executable,
@@ -743,11 +782,23 @@ impl NetworkAdapter for NativeAdapter {
             }
             self.store.remove("candidate.conf")?;
             self.store.remove("LinkletConnect.conf.dpapi")?;
+        } else if let Ok(plan_hash) = semantic_plan_hash(&plan.plan)
+            && let Ok(mut counters) = self.counters.lock()
+        {
+            *counters = Some(NativeCounters {
+                generation: self.counter_generation.load(Ordering::SeqCst),
+                counter_epoch: Uuid::new_v4(),
+                started_at: Instant::now(),
+                plan_hash,
+                previous: BTreeMap::new(),
+            });
         }
         result
     }
 
     async fn remove(&self) -> Result<()> {
+        // Invalidate reads immediately; cleanup never waits for a diagnostic subprocess/lock.
+        self.counter_generation.fetch_add(1, Ordering::SeqCst);
         let Some(owned) = self.owned.lock().await.clone() else {
             return Ok(());
         };
@@ -830,6 +881,36 @@ impl NetworkAdapter for NativeAdapter {
     }
 
     async fn diagnostics(&self, plan: &ConnectionPlan) -> Result<Vec<PeerDiagnostics>> {
+        Ok(self.diagnostics_snapshot(plan).await?.peers)
+    }
+
+    fn counter_epoch(&self) -> Option<Uuid> {
+        let counters = self.counters.try_lock().ok()?;
+        counters.as_ref().and_then(|counters| {
+            (counters.generation == self.counter_generation.load(Ordering::SeqCst))
+                .then_some(counters.counter_epoch)
+        })
+    }
+
+    async fn diagnostics_snapshot(&self, plan: &ConnectionPlan) -> Result<AdapterDiagnostics> {
+        let _poll = self
+            .diagnostic_poll
+            .try_lock()
+            .map_err(|_| ConnectError::new("diagnostics_unavailable"))?;
+        let generation = self.counter_generation.load(Ordering::SeqCst);
+        let plan_hash = semantic_plan_hash(plan)
+            .map_err(|_| ConnectError::new("diagnostics_unavailable"))?;
+        let epoch = {
+            let counters = self
+                .counters
+                .lock()
+                .map_err(|_| ConnectError::new("diagnostics_unavailable"))?;
+            let counters = counters
+                .as_ref()
+                .filter(|c| c.generation == generation && c.plan_hash == plan_hash)
+                .ok_or_else(|| ConnectError::new("diagnostics_unavailable"))?;
+            counters.counter_epoch
+        };
         let owned = self
             .owned
             .lock()
@@ -853,7 +934,69 @@ impl NetworkAdapter for NativeAdapter {
         if !handshakes.success || !transfer.success {
             return Err(ConnectError::new("diagnostics_unavailable"));
         }
-        parse_diagnostics(plan, handshakes.text()?, transfer.text()?)
+        let sampled_at = Utc::now();
+        let sampled_tick = Instant::now();
+        let peers = parse_diagnostics(plan, handshakes.text()?, transfer.text()?)?;
+        let plan_id = Uuid::parse_str(&plan.plan_id)
+            .map_err(|_| ConnectError::new("diagnostics_unavailable"))?;
+        let traffic_peers = peers
+            .iter()
+            .map(|peer| {
+                Ok(PeerTraffic {
+                    vpn_id: Uuid::parse_str(&peer.vpn_id)
+                        .map_err(|_| ConnectError::new("diagnostics_unavailable"))?,
+                    last_handshake_at: peer.last_handshake_at,
+                    rx_bytes: peer.rx_bytes.to_string(),
+                    tx_bytes: peer.tx_bytes.to_string(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut counters = self
+            .counters
+            .lock()
+            .map_err(|_| ConnectError::new("diagnostics_unavailable"))?;
+        let counters = counters
+            .as_mut()
+            .filter(|c| {
+                c.generation == generation
+                    && c.counter_epoch == epoch
+                    && generation == self.counter_generation.load(Ordering::SeqCst)
+                    && plan.expires_at > Utc::now()
+            })
+            .ok_or_else(|| ConnectError::new("diagnostics_unavailable"))?;
+        if peers.iter().any(|peer| {
+            counters.previous.get(&peer.vpn_id).is_some_and(|(rx, tx)| {
+                peer.rx_bytes < *rx || peer.tx_bytes < *tx
+            })
+        }) {
+            counters.counter_epoch = Uuid::new_v4();
+            counters.started_at = sampled_tick;
+        }
+        let tick_ms = sampled_tick
+            .saturating_duration_since(counters.started_at)
+            .as_millis();
+        if tick_ms > u128::from(MAX_SAMPLE_TICK_MS) {
+            return Err(ConnectError::new("diagnostics_unavailable"));
+        }
+        let traffic = TrafficSnapshot {
+            schema_version: 1,
+            plan_id,
+            counter_epoch: counters.counter_epoch,
+            sampled_at,
+            sample_tick_ms: tick_ms as u64,
+            peers: traffic_peers,
+        };
+        if !traffic.valid_for_plan(&plan.plan_id) {
+            return Err(ConnectError::new("diagnostics_unavailable"));
+        }
+        counters.previous = peers
+            .iter()
+            .map(|peer| (peer.vpn_id.clone(), (peer.rx_bytes, peer.tx_bytes)))
+            .collect();
+        Ok(AdapterDiagnostics {
+            peers,
+            traffic: Some(traffic),
+        })
     }
 }
 
@@ -911,11 +1054,25 @@ pub fn parse_diagnostics(
     handshakes: &str,
     transfers: &str,
 ) -> Result<Vec<PeerDiagnostics>> {
+    let mut ids = BTreeSet::new();
+    if plan.gateways.is_empty()
+        || plan.gateways.len() > MAX_TRAFFIC_PEERS
+        || plan.gateways.iter().any(|gateway| {
+            Uuid::parse_str(&gateway.vpn_id).is_err()
+                || !ids.insert(gateway.vpn_id.as_str())
+        })
+    {
+        return Err(ConnectError::new("diagnostics_unavailable"));
+    }
     let mut times = BTreeMap::new();
     let mut bytes = BTreeMap::new();
     for line in handshakes.lines().filter(|v| !v.is_empty()) {
         let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.len() != 2 || times.contains_key(fields[0]) {
+        if fields.len() != 2
+            || times.len() >= MAX_TRAFFIC_PEERS
+            || times.contains_key(fields[0])
+            || !valid_u64_decimal(fields[1])
+        {
             return Err(ConnectError::new("diagnostics_unavailable"));
         }
         let time = fields[1]
@@ -938,7 +1095,12 @@ pub fn parse_diagnostics(
     }
     for line in transfers.lines().filter(|v| !v.is_empty()) {
         let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.len() != 3 || bytes.contains_key(fields[0]) {
+        if fields.len() != 3
+            || bytes.len() >= MAX_TRAFFIC_PEERS
+            || bytes.contains_key(fields[0])
+            || !valid_u64_decimal(fields[1])
+            || !valid_u64_decimal(fields[2])
+        {
             return Err(ConnectError::new("diagnostics_unavailable"));
         }
         let rx = fields[1]

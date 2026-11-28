@@ -2,18 +2,33 @@ import base64
 import ipaddress
 import re
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Generic, Literal, TypeVar
 from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric import x25519
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    EmailStr,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 Name = Annotated[str, Field(min_length=1, max_length=80)]
 Token = Annotated[str, Field(min_length=32, max_length=512)]
 Role = Literal["owner", "admin", "operator", "auditor", "member"]
 Protocol = Literal["tcp", "udp", "icmp"]
 Status = Literal["active", "disabled"]
+TRAFFIC_MAX_AGE_SECONDS = 30
+TRAFFIC_CLOCK_SKEW_SECONDS = 5
+MAX_TRAFFIC_PEERS = 16
+MAX_ACTIVITY_DEVICES = 200
+MAX_ACTIVITY_PLANS = 400
+MAX_ACTIVITY_VPNS = 512
+UTC_RFC3339 = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|\+00:00)$"
 DIAGNOSTIC_CODES = {
     "apply_failed",
     "permission_denied",
@@ -74,6 +89,28 @@ DIAGNOSTIC_CODES = {
     "stale_revision",
     "revision_payload_changed",
 }
+
+
+def utc_datetime(value):
+    if isinstance(value, str) and len(value) <= 35 and re.fullmatch(UTC_RFC3339, value):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if (
+        not isinstance(value, datetime)
+        or value.utcoffset() != timedelta(0)
+        or value.year < 1970
+    ):
+        raise ValueError("A UTC RFC3339 timestamp at or after the Unix epoch is required")
+    return value
+
+
+TrafficTimestamp = Annotated[
+    datetime,
+    BeforeValidator(utc_datetime),
+    Field(json_schema_extra={"pattern": UTC_RFC3339, "minLength": 20, "maxLength": 35}),
+]
+UnsignedCounter = Annotated[
+    str, Field(strict=True, pattern=r"^(0|[1-9][0-9]{0,19})$", max_length=20)
+]
 
 
 def public_key(value: str) -> str:
@@ -622,6 +659,82 @@ class WorkerHeartbeat(Strict):
     _safe_code = field_validator("error_code")(GatewayStatus.safe_code.__func__)
 
 
+class TrafficPeerSample(Strict):
+    vpn_id: UUID
+    last_handshake_at: TrafficTimestamp | None
+    rx_bytes: UnsignedCounter
+    tx_bytes: UnsignedCounter
+
+    @field_validator("rx_bytes", "tx_bytes")
+    @classmethod
+    def unsigned_u64(cls, value):
+        if int(value) > 18446744073709551615:
+            raise ValueError("Traffic totals must be unsigned 64-bit decimal strings")
+        return value
+
+
+class TrafficSample(Strict):
+    schema_version: Literal[1]
+    plan_id: UUID
+    counter_epoch: Annotated[
+        str,
+        Field(
+            strict=True,
+            min_length=36,
+            max_length=36,
+            pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            json_schema_extra={"format": "uuid"},
+        ),
+    ]
+    sampled_at: TrafficTimestamp
+    sample_tick_ms: Annotated[int, Field(strict=True, ge=0, le=9007199254740991)]
+    peers: Annotated[list[TrafficPeerSample], Field(max_length=MAX_TRAFFIC_PEERS)]
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def integer_version(cls, value):
+        if type(value) is not int:
+            raise ValueError("Traffic schema_version must be the integer 1")
+        return value
+
+    @model_validator(mode="after")
+    def peer_bounds(self):
+        if len({peer.vpn_id for peer in self.peers}) != len(self.peers):
+            raise ValueError("Traffic observations cannot contain duplicate VPNs")
+        if any(
+            peer.last_handshake_at is not None
+            and peer.last_handshake_at.timestamp()
+            > self.sampled_at.timestamp() + TRAFFIC_CLOCK_SKEW_SECONDS
+            for peer in self.peers
+        ):
+            raise ValueError("A handshake cannot be after its observation window")
+        return self
+
+    def recent_at(self, now: float) -> bool:
+        return (
+            now - TRAFFIC_MAX_AGE_SECONDS
+            <= self.sampled_at.timestamp()
+            <= now + TRAFFIC_CLOCK_SKEW_SECONDS
+            and all(
+                peer.last_handshake_at is None
+                or peer.last_handshake_at.timestamp() <= now + TRAFFIC_CLOCK_SKEW_SECONDS
+                for peer in self.peers
+            )
+        )
+
+
+class TrafficSampleWithReceivedAt(TrafficSample):
+    received_at: TrafficTimestamp
+
+    def recent_at(self, now: float) -> bool:
+        return (
+            super().recent_at(now)
+            and now - TRAFFIC_MAX_AGE_SECONDS <= self.received_at.timestamp() <= now
+            and self.sampled_at.timestamp()
+            <= self.received_at.timestamp() + TRAFFIC_CLOCK_SKEW_SECONDS
+        )
+
+
 class ClientHeartbeat(Strict):
     device_id: UUID
     plan_id: UUID | None = None
@@ -640,6 +753,7 @@ class ClientHeartbeat(Strict):
     last_handshake_at: datetime | None = None
     bytes_sent: Annotated[int | None, Field(ge=0)] = None
     bytes_received: Annotated[int | None, Field(ge=0)] = None
+    traffic: TrafficSample | None = None
 
     @field_validator("last_handshake_at")
     @classmethod
@@ -647,6 +761,59 @@ class ClientHeartbeat(Strict):
         if value is not None and value.tzinfo is None:
             raise ValueError("An explicit UTC offset is required")
         return value
+
+
+    @model_validator(mode="after")
+    def traffic_plan(self):
+        if self.traffic is not None and self.plan_id != self.traffic.plan_id:
+            raise ValueError("Traffic must reference the heartbeat's plan")
+        return self
+
+
+class NetworkActivityDevice(Strict):
+    id: UUID
+    name: Annotated[str, Field(max_length=80)]
+    platform: Annotated[str, Field(max_length=16)]
+    status: Annotated[str, Field(max_length=16)]
+    last_seen_at: datetime | None
+    reported_state: Annotated[str | None, Field(max_length=32)]
+    traffic: TrafficSampleWithReceivedAt | None
+
+
+class NetworkActivityVPN(Strict):
+    id: UUID
+    name: Annotated[str, Field(max_length=80)]
+    worker_id: UUID
+    status: Annotated[str, Field(max_length=16)]
+    country_code: Annotated[str | None, Field(max_length=2)]
+    city: Annotated[str | None, Field(max_length=80)]
+
+
+class NetworkActivityPlan(Strict):
+    id: UUID
+    device_id: UUID
+    revision: int
+    status: Annotated[str, Field(max_length=32)]
+    is_safe: bool
+    lease_until: datetime | None
+    selected_configurations: Annotated[list[UUID], Field(max_length=64)]
+    vpn_ids: Annotated[list[UUID], Field(max_length=MAX_TRAFFIC_PEERS)]
+    previous_plan_id: UUID | None
+
+
+class NetworkActivity(Strict):
+    schema_version: Literal[1] = 1
+    generated_at: datetime
+    poll_after_seconds: Literal[10] = 10
+    traffic_source: Literal["device_wireguard"] = Field(
+        default="device_wireguard",
+        description="Authenticated device self-report, not verified resource connectivity.",
+    )
+    reachability: Literal["unchecked"] = "unchecked"
+    truncated: bool
+    devices: Annotated[list[NetworkActivityDevice], Field(max_length=MAX_ACTIVITY_DEVICES)]
+    vpns: Annotated[list[NetworkActivityVPN], Field(max_length=MAX_ACTIVITY_VPNS)]
+    plans: Annotated[list[NetworkActivityPlan], Field(max_length=MAX_ACTIVITY_PLANS)]
 
 
 T = TypeVar("T")

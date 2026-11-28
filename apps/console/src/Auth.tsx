@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Brand, Button, Field, Icon, MeshIllustration, Notice, safeMessage } from '@linklet/ui';
+import { Brand, Button, Field, Icon, Notice, safeMessage } from '@linklet/ui';
 import { ApiError, ControlPlaneClient } from './api';
 
 export function Auth({ client, onLogin, sessionMessage }: { client: ControlPlaneClient; onLogin: () => Promise<void>; sessionMessage?: string }) {
@@ -56,9 +56,9 @@ export function Auth({ client, onLogin, sessionMessage }: { client: ControlPlane
   return <div className="auth-page">
     <section className="auth-story" aria-label="About Linklet Console">
       <Brand product="Console" />
-      <div className="auth-story-copy"><span className="eyebrow">The Network, Deliberately</span><h1>Clear boundaries.<br />Confident operations.</h1><p>One place to manage people, infrastructure, and the resources they are permitted to reach.</p>
+      <div className="auth-story-copy"><span className="eyebrow">The Network, Deliberately</span><h1>Clear boundaries.<br />Live perspective.</h1><p>One place to manage people, infrastructure, and the resources they are permitted to reach.</p>
       </div>
-      <div className="auth-architecture"><MeshIllustration /><span className="auth-architecture-caption">PRIVATE BY DESIGN / EXPLICIT BY DEFAULT</span></div>
+      <div className="auth-flow-art"><svg viewBox="0 0 500 320" fill="none" aria-hidden="true">{Array.from({ length: 24 }, (_, index) => <path key={index} className={`flow-tone-${index % 4}`} strokeWidth={index % 5 === 0 ? 3 : 1} opacity=".4" d={`M${45 + index * 17} 34 C${45 + index * 17} 155 ${80 + (index * 71) % 340} 160 ${80 + (index * 71) % 340} 286`} />)}<path d="M35 34h430M60 286h380" stroke="#81959b" strokeWidth=".6" strokeDasharray="2 4" /></svg><span className="auth-flow-caption">EXPLICIT ACCESS / MEASURED SIGNALS</span></div>
       <div className="auth-principles"><span><Icon name="shield" />Explicit access</span><span><Icon name="workers" />Independent enforcement</span><span><Icon name="audit" />Accountable changes</span></div>
       <span className="auth-footnote">Linklet Console <span className="mono">/ 01</span></span>
     </section>

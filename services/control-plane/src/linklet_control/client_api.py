@@ -1,7 +1,9 @@
 import time
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Request
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from .admin import rotate_device
@@ -19,7 +21,7 @@ from .models import (
     Worker,
 )
 from .planner import active_grants, compile_selection, create_plan, maintenance, plan_result
-from .records import audit, public_record, tenant_object
+from .records import audit, plan_gateway_ids, public_record, tenant_object, traffic_plan_current
 from .schemas import (
     AuthorizedCatalog,
     ClientHeartbeat,
@@ -31,6 +33,7 @@ from .schemas import (
     PlanCreate,
     PlanResult,
     Selection,
+    TrafficSampleWithReceivedAt,
     ValidationResult,
 )
 
@@ -269,6 +272,7 @@ def disconnect(
     for item in active:
         item.is_safe = False
         item.status = "superseded"
+    device.traffic_sample = None
     plan.status = "disconnecting"
     plan.error_code = None
     plan.enforcement_deadline = deadline
@@ -289,10 +293,59 @@ def disconnect(
 def client_heartbeat(body: ClientHeartbeat, principal: Approved, session: DB):
     lock_organization(session, principal.organization_id)
     device = owned_device(session, principal, str(body.device_id), approval=True)
+    plan = None
     if body.plan_id is not None:
         plan = tenant_object(session, ConnectionPlan, str(body.plan_id), principal.organization_id)
         if plan.device_id != device.id or plan.user_id != principal.user.id:
             raise missing()
-    device.last_seen_at = time.time()
+    now = time.time()
+    observation = None
+    if body.traffic is not None:
+        traffic = body.traffic
+        gateway_ids = plan_gateway_ids(plan)
+        peer_ids = {str(peer.vpn_id) for peer in traffic.peers}
+        vpns = list(
+            session.execute(
+                select(VPN.id, VPN.worker_id, VPN.status, Worker.status.label("worker_status"))
+                .join(Worker, Worker.id == VPN.worker_id)
+                .where(
+                    VPN.organization_id == principal.organization_id,
+                    Worker.organization_id == principal.organization_id,
+                    VPN.id.in_(peer_ids),
+                )
+            )
+        )
+        if {vpn.id for vpn in vpns} != peer_ids or any(
+            gateway_ids.get(vpn.id) != vpn.worker_id for vpn in vpns
+        ):
+            raise missing()
+        if not traffic.recent_at(now):
+            raise Problem(
+                422,
+                "invalid_traffic_sample",
+                "Traffic observation is outside the bounded reporting window.",
+            )
+        if (
+            traffic_plan_current(plan, now)
+            and body.state not in {"simulation", "disconnected", "authorization_expired"}
+            and all(vpn.status == "active" and vpn.worker_status == "active" for vpn in vpns)
+        ):
+            observation = TrafficSampleWithReceivedAt(
+                **traffic.model_dump(), received_at=datetime.fromtimestamp(now, UTC)
+            ).model_dump(mode="json")
+            try:
+                previous = TrafficSampleWithReceivedAt.model_validate(device.traffic_sample)
+            except ValidationError:
+                previous = None
+            if (
+                previous is not None
+                and previous.plan_id == traffic.plan_id
+                and previous.counter_epoch == traffic.counter_epoch
+                and previous.sample_tick_ms >= traffic.sample_tick_ms
+            ):
+                # Retransmission is not a new measurement or a freshness renewal.
+                observation = previous.model_dump(mode="json") if previous.recent_at(now) else None
+    device.last_seen_at = now
     device.diagnostic_state = body.state
+    device.traffic_sample = observation
     return {"accepted": True, "reachability": "unchecked"}

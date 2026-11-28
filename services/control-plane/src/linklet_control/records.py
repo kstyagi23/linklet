@@ -1,4 +1,5 @@
 import time
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -9,6 +10,8 @@ from .models import (
     AuditEvent,
     Configuration,
     ConfigurationResource,
+    ConnectionPlan,
+    Device,
     Group,
     GroupMember,
     User,
@@ -32,6 +35,7 @@ PRIVATE_COLUMNS = {
     "subject_device_id",
     "lock_version",
     "last_offered_lease_until",
+    "traffic_sample",
 }
 TIME_COLUMNS = {
     "created_at",
@@ -76,6 +80,47 @@ def tenant_object(session: Session, model, object_id: str, organization_id: str)
     if record is None:
         raise missing()
     return record
+
+
+def plan_gateway_ids(plan: ConnectionPlan) -> dict[str, str]:
+    gateways = plan.candidate.get("gateways", []) if isinstance(plan.candidate, dict) else []
+    if not isinstance(gateways, list):
+        return {}
+    result = {}
+    for gateway in gateways[:64]:
+        if not isinstance(gateway, dict):
+            continue
+        vpn_id, worker_id = gateway.get("vpn_id"), gateway.get("worker_id")
+        if not all(isinstance(item, str) and len(item) == 36 for item in (vpn_id, worker_id)):
+            continue
+        try:
+            result[str(UUID(vpn_id))] = str(UUID(worker_id))
+        except ValueError:
+            continue
+    return result
+
+
+def traffic_plan_current(plan: ConnectionPlan, now: float) -> bool:
+    return (
+        plan.status == "ready"
+        and plan.is_safe
+        and plan.lease_until > now
+        and (plan.grant_deadline is None or plan.grant_deadline > now)
+    )
+
+
+def clear_plan_traffic(session: Session, plan: ConnectionPlan) -> None:
+    device = session.scalar(
+        select(Device).where(
+            Device.id == plan.device_id, Device.organization_id == plan.organization_id
+        )
+    )
+    if (
+        device is not None
+        and isinstance(device.traffic_sample, dict)
+        and device.traffic_sample.get("plan_id") == plan.id
+    ):
+        device.traffic_sample = None
 
 
 def catalog_record(session: Session, record) -> dict:

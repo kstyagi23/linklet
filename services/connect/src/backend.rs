@@ -10,7 +10,9 @@ use zeroize::Zeroizing;
 use crate::{
     ConnectError, Result,
     config::BackendConfig,
-    model::{Catalog, ConnectionState, DeviceView, LoginRequest, SafeError, SecretString},
+    model::{
+        Catalog, ConnectionState, DeviceView, LoginRequest, SafeError, SecretString, TrafficSnapshot,
+    },
     store::{StoredSession, reject_links},
 };
 
@@ -129,6 +131,8 @@ pub struct Heartbeat {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_id: Option<String>,
     pub state: ConnectionState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<TrafficSnapshot>,
 }
 
 #[async_trait]
@@ -450,12 +454,22 @@ impl Backend for HttpBackend {
         Ok(response)
     }
     async fn heartbeat(&self, access: &SecretString, request: &Heartbeat) -> Result<()> {
+        let mut request = request.clone();
+        request.traffic = request.traffic.filter(|traffic| {
+            !matches!(
+                request.state,
+                ConnectionState::Disconnected | ConnectionState::AuthorizationExpired
+            ) && request
+                .plan_id
+                .as_ref()
+                .is_some_and(|id| traffic.valid_for_plan(id))
+        });
         let response: HeartbeatResponse = self
             .request(
                 Method::POST,
                 "/api/v1/heartbeats",
                 Some(access),
-                Some(request),
+                Some(&request),
             )
             .await?;
         if !response.accepted || response.reachability != "unchecked" {

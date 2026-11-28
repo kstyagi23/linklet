@@ -1,8 +1,9 @@
-import { Badge, Button, EmptyState, formatTime, Icon, MeshIllustration } from '@linklet/ui';
+import type { ReactNode } from 'react';
+import { Badge, Button, EmptyState, formatTime, Icon, LiveNetworkFlow } from '@linklet/ui';
 import type { Entity, Overview as OverviewData, Section } from './types';
 import { StateBadge, WorkerRevision } from './Inventory';
 
-export function Overview({ overview, workers, refreshedAt, onNavigate }: { overview: OverviewData; workers: Entity[]; refreshedAt: Date | null; onNavigate: (section: Section) => void }) {
+export function Overview({ overview, workers, refreshedAt, onNavigate, activity }: { overview: OverviewData; workers: Entity[]; refreshedAt: Date | null; onNavigate: (section: Section) => void; activity?: ReactNode }) {
   const metrics = [
     { title: 'People', key: 'users', icon: 'users', note: `${overview.pending_memberships} awaiting approval` },
     { title: 'Devices', key: 'devices', icon: 'devices', note: `${overview.pending_devices} awaiting approval` },
@@ -11,22 +12,13 @@ export function Overview({ overview, workers, refreshedAt, onNavigate }: { overv
   ];
   return <div className="overview-layout">
     <div className="overview-hero">
-      <section className="architecture-panel" aria-label="Illustrated access model">
-        <div className="panel-heading"><div><span className="eyebrow">The Network, Deliberately</span><h2>Access, in perspective.</h2></div><span className="concept-label">Conceptual view <Icon name="resources" /></span></div>
-        <div className="architecture-stage">
-          <div className="architecture-stat architecture-stat-top"><span className="eyebrow">Configurations</span><strong>{overview.counts.configurations ?? 0}</strong><span className="architecture-stat-note"><Icon name="shield" />Explicit scope</span></div>
-          <MeshIllustration />
-          <div className="architecture-stat architecture-stat-bottom"><strong>{overview.counts.resources ?? 0}</strong><span>named resources</span></div>
-        </div>
-        <div className="access-path" aria-label="Access model"><span><Icon name="users" />Identity</span><Icon name="arrow" /><span><Icon name="shield" />Grant</span><Icon name="arrow" /><span><Icon name="resources" />Resource</span></div>
-        <p className="architecture-caption">An illustration of explicit access, not a live network topology.</p>
-      </section>
+      {activity ?? <LiveNetworkFlow nodes={[]} links={[]} availability="waiting" description="Measured connections will appear when approved desktops report native peer telemetry." />}
       <section className="health-panel"><div className="panel-heading"><div><span className="eyebrow">Signals, Not Assumptions</span><h2>Operational Health</h2></div><span className="health-panel-icon"><Icon name="configurations" /></span></div>
         <dl className="health-summary" aria-label="Control-plane summary"><div><dt>Workers awaiting revision</dt><dd>{overview.workers_pending}</dd></div><div><dt>Connection plans pending</dt><dd>{overview.plans_pending}</dd></div></dl>
         <div className="health-lanes">
           <div className="health-lane"><Icon name="overview" /><div><strong>Console API</strong><p>Records fetched {refreshedAt ? formatTime(refreshedAt.toISOString()) : 'in this session'}.</p></div><Badge tone="good">Responding</Badge></div>
           <div className="health-lane"><Icon name="workers" /><div><strong>Worker reconciliation</strong><p>{overview.workers_pending} workers awaiting their desired revision. A heartbeat is a control-plane signal only.</p></div><Badge tone={overview.workers_pending ? 'warning' : 'neutral'}>{overview.workers_pending ? 'Pending' : 'No reported lag'}</Badge></div>
-          <div className="health-lane"><Icon name="network" /><div><strong>Tunnel reachability</strong><p>No resource probe or native peer verification is supplied by this overview.</p></div><Badge>Unmeasured</Badge></div>
+          <div className="health-lane"><Icon name="network" /><div><strong>Resource reachability</strong><p>Peer handshakes and traffic counters do not prove that a named resource is reachable.</p></div><Badge>Unmeasured</Badge></div>
         </div>
         <div className="health-footnote"><Icon name="shield" />Control-plane contact is not proof of connectivity.</div>
       </section>

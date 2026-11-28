@@ -79,6 +79,15 @@ enum Operation {
         )]
         state_dir: PathBuf,
     },
+    /// Print only public identity metadata, never PEMs, keys, or tunnel-health claims.
+    Inspect {
+        #[arg(
+            long,
+            env = "LINKLET_NODE_STATE_DIR",
+            default_value = "/var/lib/linklet/node"
+        )]
+        state_dir: PathBuf,
+    },
     /// No mutation, credentials, or tunnel-health claims.
     Diagnose,
     /// Validate a snapshot and print a visibly simulated nft batch on any platform.
@@ -208,6 +217,40 @@ async fn execute(cli: Cli) -> Result {
                 "{}",
                 serde_json::json!({"rotated":true,"worker_id":replacement.worker_id})
             );
+        }
+        Operation::Inspect { state_dir } => {
+            if !state_dir.is_absolute() {
+                return Err(NodeError::InvalidConfiguration);
+            }
+            let credentials = match std::fs::symlink_metadata(&state_dir) {
+                Ok(_) => {
+                    let store = ProtectedStore::open(&state_dir)?;
+                    store.read_json::<Credentials>("identity.json")?
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => return Err(NodeError::Storage),
+            };
+            let metadata = if let Some(credentials) = credentials {
+                linklet_core::validate_id(&credentials.worker_id)?;
+                linklet_core::validate_id(&credentials.organization_id)?;
+                let expires_at = credentials.expires_at()?;
+                // Expired identities remain inspectable for explicit recovery, not reuse.
+                if expires_at > Utc::now() {
+                    credentials.validate()?;
+                }
+                serde_json::json!({
+                    "worker_id": credentials.worker_id,
+                    "organization_id": credentials.organization_id,
+                    "certificate_expires_at": expires_at,
+                })
+            } else {
+                serde_json::json!({
+                    "worker_id": null,
+                    "organization_id": null,
+                    "certificate_expires_at": null,
+                })
+            };
+            println!("{metadata}");
         }
         Operation::Run {
             state_dir,

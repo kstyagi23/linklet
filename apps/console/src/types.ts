@@ -1,3 +1,5 @@
+import type { TrafficSample } from '@linklet/ui';
+
 export type Role = 'owner' | 'admin' | 'operator' | 'auditor' | 'member';
 export interface User { id: string; email: string; display_name: string; email_verified: boolean; mfa_enabled?: boolean }
 export interface Membership { id: string; organization_id: string; role: Role; status: string }
@@ -55,3 +57,14 @@ export interface Entity {
 }
 export interface Overview { counts: Record<string, number>; pending_memberships: number; pending_devices: number; workers_pending: number; plans_pending: number }
 export interface ApiConflict { code?: string; message?: string; destination?: string }
+export interface NetworkActivity {
+  schema_version: 1;
+  generated_at: string;
+  poll_after_seconds: number;
+  traffic_source: 'device_wireguard';
+  reachability: 'unchecked';
+  truncated: boolean;
+  devices: { id: string; name: string; platform: string; status: string; last_seen_at: string | null; reported_state: string | null; traffic: (TrafficSample & { received_at: string }) | null }[];
+  vpns: { id: string; name: string; worker_id: string; status: string; country_code: string | null; city: string | null }[];
+  plans: { id: string; device_id: string; revision: number; status: string; is_safe: boolean; lease_until: string | null; selected_configurations: string[]; vpn_ids: string[]; previous_plan_id: string | null }[];
+}

@@ -4,7 +4,8 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
-from sqlalchemy import delete, func, select, update
+from pydantic import ValidationError
+from sqlalchemy import delete, func, or_, select, update
 
 from .crypto import random_token, timestamp, token_hash
 from .db import lock_organization
@@ -33,8 +34,20 @@ from .models import (
     WorkerRegistrationToken,
 )
 from .planner import invalidate_plans, reconcile_workers
-from .records import audit, catalog_record, public_record, tenant_object, user_public
+from .records import (
+    audit,
+    catalog_record,
+    plan_gateway_ids,
+    public_record,
+    tenant_object,
+    traffic_plan_current,
+    user_public,
+)
 from .schemas import (
+    MAX_ACTIVITY_DEVICES,
+    MAX_ACTIVITY_PLANS,
+    MAX_ACTIVITY_VPNS,
+    MAX_TRAFFIC_PEERS,
     AdminUser,
     AuditPublic,
     ConfigurationCreate,
@@ -51,12 +64,14 @@ from .schemas import (
     Items,
     KeyRotate,
     MembershipPatch,
+    NetworkActivity,
     PolicyCreate,
     PolicyPatch,
     PolicyPublic,
     ResourceCreate,
     ResourcePatch,
     ResourcePublic,
+    TrafficSampleWithReceivedAt,
     VPNCreate,
     VPNPatch,
     VPNPublic,
@@ -68,6 +83,7 @@ from .schemas import (
 
 router = APIRouter(prefix="/api/v1/admin", tags=["administration"])
 LIMIT = Annotated[int, Query(ge=1, le=1000)]
+ACTIVITY_LIMIT = Annotated[int, Query(ge=1, le=MAX_ACTIVITY_DEVICES)]
 
 
 def change(session, request, principal, record, action: str, *, access: bool = False):
@@ -140,6 +156,7 @@ def rotate_device(session, request, principal, device: Device, key: str) -> dict
         .values(revoked_at=time.time())
     )
     device.public_key = key
+    device.traffic_sample = None
     session.add(
         DeviceKey(organization_id=principal.organization_id, device_id=device.id, public_key=key)
     )
@@ -383,6 +400,7 @@ def patch_device(
     if body.status is not None:
         device.status = body.status
     if body.status == "revoked":
+        device.traffic_sample = None
         session.execute(
             update(DeviceKey)
             .where(
@@ -726,6 +744,200 @@ def overview(request: Request, principal: Reader, session: DB):
             )
         ),
         "reachability": "unchecked",
+    }
+
+
+@router.get("/network-activity", response_model=NetworkActivity)
+def network_activity(principal: Reader, session: DB, limit: ACTIVITY_LIMIT = 100):
+    now = time.time()
+    organization_id = principal.organization_id
+    device_rows = list(
+        session.execute(
+            select(Device, Membership.status, User.email_verified_at)
+            .join(
+                Membership,
+                (Membership.user_id == Device.user_id)
+                & (Membership.organization_id == Device.organization_id),
+            )
+            .join(User, User.id == Device.user_id)
+            .where(Device.organization_id == organization_id)
+            .order_by(Device.last_seen_at.desc().nulls_last(), Device.created_at.desc(), Device.id)
+            .limit(limit + 1)
+        )
+    )
+    truncated = len(device_rows) > limit
+    device_rows = device_rows[:limit]
+    device_ids = [device.id for device, _, _ in device_rows]
+    scope = (
+        ConnectionPlan.organization_id == organization_id,
+        ConnectionPlan.device_id.in_(device_ids),
+    )
+    latest = (
+        select(ConnectionPlan.device_id, func.max(ConnectionPlan.revision).label("revision"))
+        .where(*scope)
+        .group_by(ConnectionPlan.device_id)
+        .subquery()
+    )
+    safe = (
+        select(ConnectionPlan.device_id, func.max(ConnectionPlan.revision).label("revision"))
+        .where(
+            *scope,
+            ConnectionPlan.status == "ready",
+            ConnectionPlan.is_safe.is_(True),
+            ConnectionPlan.lease_until > now,
+            or_(ConnectionPlan.grant_deadline.is_(None), ConnectionPlan.grant_deadline > now),
+        )
+        .group_by(ConnectionPlan.device_id)
+        .subquery()
+    )
+    plans = list(
+        session.scalars(
+            select(ConnectionPlan)
+            .join(latest, ConnectionPlan.device_id == latest.c.device_id)
+            .outerjoin(safe, ConnectionPlan.device_id == safe.c.device_id)
+            .join(
+                Device,
+                (Device.id == ConnectionPlan.device_id)
+                & (Device.organization_id == ConnectionPlan.organization_id)
+                & (Device.user_id == ConnectionPlan.user_id),
+            )
+            .where(
+                *scope,
+                or_(
+                    ConnectionPlan.revision == latest.c.revision,
+                    ConnectionPlan.revision == safe.c.revision,
+                ),
+            )
+            .order_by(ConnectionPlan.device_id, ConnectionPlan.revision.desc())
+            .limit(MAX_ACTIVITY_PLANS)
+        )
+    )
+    gateway_ids = {}
+    selections = {}
+    for plan in plans:
+        references = plan_gateway_ids(plan)
+        truncated |= len(references) > MAX_TRAFFIC_PEERS
+        gateway_ids[plan.id] = dict(list(references.items())[:MAX_TRAFFIC_PEERS])
+        selected = plan.selected_configurations
+        selected = selected if isinstance(selected, list) else []
+        truncated |= len(selected) > 64
+        selections[plan.id] = []
+        for item in selected[:64]:
+            if isinstance(item, str) and len(item) == 36:
+                try:
+                    selections[plan.id].append(str(UUID(item)))
+                except ValueError:
+                    continue
+    vpn_ids = {vpn_id for references in gateway_ids.values() for vpn_id in references}
+    vpn_rows = list(
+        session.execute(
+            select(
+                VPN.id,
+                VPN.name,
+                VPN.worker_id,
+                VPN.status,
+                VPN.country_code,
+                VPN.city,
+                Worker.status.label("worker_status"),
+            )
+            .join(Worker, Worker.id == VPN.worker_id)
+            .where(
+                VPN.organization_id == organization_id,
+                Worker.organization_id == organization_id,
+                VPN.id.in_(vpn_ids),
+            )
+            .order_by(VPN.id)
+            .limit(MAX_ACTIVITY_VPNS + 1)
+        )
+    )
+    truncated |= len(vpn_rows) > MAX_ACTIVITY_VPNS
+    vpn_rows = vpn_rows[:MAX_ACTIVITY_VPNS]
+    vpns = {vpn.id: vpn for vpn in vpn_rows}
+    configuration_ids = set().union(*(set(items) for items in selections.values()))
+    configurations = set(
+        session.scalars(
+            select(Configuration.id).where(
+                Configuration.organization_id == organization_id,
+                Configuration.id.in_(configuration_ids),
+            )
+        )
+    )
+    public_plans = []
+    included = {plan.id: plan for plan in plans}
+    for plan in plans:
+        previous = included.get(plan.previous_plan_id)
+        references = gateway_ids[plan.id]
+        public_plans.append(
+            {
+                "id": plan.id,
+                "device_id": plan.device_id,
+                "revision": plan.revision,
+                "status": plan.status,
+                "is_safe": plan.is_safe,
+                "lease_until": timestamp(plan.lease_until) if plan.lease_until is not None else None,
+                "selected_configurations": sorted(set(selections[plan.id]) & configurations),
+                "vpn_ids": sorted(
+                    vpn_id
+                    for vpn_id, worker_id in references.items()
+                    if vpn_id in vpns and vpns[vpn_id].worker_id == worker_id
+                ),
+                "previous_plan_id": (
+                    previous.id if previous is not None and previous.device_id == plan.device_id else None
+                ),
+            }
+        )
+    public_plan_ids = {plan["id"]: set(plan["vpn_ids"]) for plan in public_plans}
+    public_devices = []
+    for device, membership_status, verified_at in device_rows:
+        traffic = None
+        try:
+            sample = TrafficSampleWithReceivedAt.model_validate(device.traffic_sample)
+        except ValidationError:
+            sample = None
+        if sample is not None:
+            plan = included.get(str(sample.plan_id))
+            peers = {str(peer.vpn_id) for peer in sample.peers}
+            if (
+                device.status == "approved"
+                and membership_status == "approved"
+                and verified_at is not None
+                and device.diagnostic_state not in {"simulation", "disconnected", "authorization_expired"}
+                and sample.recent_at(now)
+                and plan is not None
+                and plan.device_id == device.id
+                and plan.user_id == device.user_id
+                and traffic_plan_current(plan, now)
+                and peers <= public_plan_ids[plan.id]
+                and all(
+                    vpns[vpn_id].status == "active" and vpns[vpn_id].worker_status == "active"
+                    for vpn_id in peers
+                )
+            ):
+                traffic = sample
+        public_devices.append(
+            {
+                "id": device.id,
+                "name": device.name,
+                "platform": device.platform,
+                "status": device.status,
+                "last_seen_at": timestamp(device.last_seen_at) if device.last_seen_at is not None else None,
+                "reported_state": device.diagnostic_state,
+                "traffic": traffic,
+            }
+        )
+    return {
+        "schema_version": 1,
+        "generated_at": timestamp(now),
+        "poll_after_seconds": 10,
+        "traffic_source": "device_wireguard",
+        "reachability": "unchecked",
+        "truncated": truncated,
+        "devices": public_devices,
+        "vpns": [
+            {field: getattr(vpn, field) for field in ("id", "name", "worker_id", "status", "country_code", "city")}
+            for vpn in vpn_rows
+        ],
+        "plans": public_plans,
     }
 
 

@@ -26,7 +26,7 @@ from .models import (
     Worker,
     WorkerSnapshot,
 )
-from .records import audit, tenant_object
+from .records import audit, clear_plan_traffic, tenant_object
 from .schemas import ResourceCreate
 
 
@@ -515,6 +515,7 @@ def invalidate_plans(
     for plan in active:
         plan.status = "revocation_pending"
         plan.is_safe = False
+        clear_plan_traffic(session, plan)
         plan.error_code = code
         plan.enforcement_deadline = plan.lease_until
         affected |= (
@@ -573,6 +574,7 @@ def maintenance(session: Session, runtime, organization_id: str) -> None:
             if not authorized:
                 plan.status = "revocation_pending"
                 plan.is_safe = False
+                clear_plan_traffic(session, plan)
                 plan.error_code = (
                     "authorization_expired" if plan.lease_until <= now else "authorization_changed"
                 )
@@ -597,6 +599,7 @@ def maintenance(session: Session, runtime, organization_id: str) -> None:
                 previous = session.get(ConnectionPlan, plan.previous_plan_id)
                 previous.is_safe = False
                 previous.status = "superseded"
+                clear_plan_traffic(session, previous)
             audit(
                 session,
                 organization_id,
@@ -685,6 +688,7 @@ def create_plan(session: Session, runtime, device: Device, body) -> ConnectionPl
             affected |= worker_ids(item) | set(item.worker_requirements)
             item.is_safe = False
             item.status = "superseded"
+        device.traffic_sample = None
     revisions = reconcile_workers(
         session, runtime, device.organization_id, force=affected if not selected else None
     )

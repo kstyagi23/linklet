@@ -155,9 +155,14 @@ def test_alembic_migration_matches_orm_and_tenant_actor_constraints(tmp_path):
     with database.engine.connect() as connection:
         assert (
             connection.execute(text("select version_num from alembic_version")).scalar()
-            == "20261127_0004"
+            == "20261128_0005"
         )
         assert len(inspect(connection).get_table_names()) == 25
+        traffic = next(
+            column for column in inspect(connection).get_columns("devices")
+            if column["name"] == "traffic_sample"
+        )
+        assert traffic["nullable"]
         assert not connection.execute(text("PRAGMA foreign_key_check")).all()
         for table, name in [
             ("email_verifications", "fk_verification_membership"),
@@ -193,6 +198,7 @@ def test_postgresql_offline_ddl_compiles_all_migrations_without_fallback(tmp_pat
     sql = output.getvalue()
     assert "CREATE TABLE connection_plans" in sql
     assert "fk_audit_actor_membership" in sql
+    assert "ALTER TABLE devices ADD COLUMN traffic_sample JSON" in sql
     assert "DO_NOT_LOG_PASSWORD" not in sql
     assert "sqlite" not in sql.lower()
 

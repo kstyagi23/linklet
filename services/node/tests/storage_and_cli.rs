@@ -184,3 +184,140 @@ fn shared_enforcement_directory_lock_is_independent_of_private_worker_directorie
     drop(owner);
     assert!(ProtectedStore::open(&path).is_ok());
 }
+
+fn inspection_credentials(expired: bool) -> linklet_node::transport::Credentials {
+    use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair};
+    let key = KeyPair::generate().unwrap();
+    let mut parameters = CertificateParams::new(vec![]).unwrap();
+    parameters.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    if expired {
+        parameters.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        parameters.not_after = rcgen::date_time_ymd(2001, 1, 1);
+    }
+    let certificate = parameters.self_signed(&key).unwrap();
+    linklet_node::transport::Credentials {
+        worker_id: uuid::Uuid::from_u128(2).to_string(),
+        organization_id: uuid::Uuid::from_u128(1).to_string(),
+        worker_url: "https://localhost:8443".into(),
+        private_key_pem: key.serialize_pem(),
+        certificate_pem: certificate.pem(),
+        ca_certificate_pem: certificate.pem(),
+    }
+}
+
+fn inspect(path: &std::path::Path) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_linklet-node"))
+        .args(["inspect", "--state-dir"])
+        .arg(path)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn cli_inspect_has_exactly_three_public_fields_and_never_prints_credentials() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("node");
+    let credentials = inspection_credentials(false);
+    let expires_at = credentials.expires_at().unwrap();
+    {
+        let store = ProtectedStore::open(&path).unwrap();
+        store.write_json("identity.json", &credentials).unwrap();
+    }
+    let original = std::fs::read(path.join("identity.json")).unwrap();
+    let output = inspect(&path);
+    assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value.as_object().unwrap().len(), 3);
+    assert_eq!(value["worker_id"], credentials.worker_id);
+    assert_eq!(value["organization_id"], credentials.organization_id);
+    assert_eq!(value["certificate_expires_at"], json!(expires_at));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!stdout.contains("PEM"));
+    assert!(!stdout.contains("pem"));
+    assert!(!stdout.contains("PRIVATE"));
+    assert!(!stdout.contains("BEGIN"));
+    assert!(!stdout.contains("worker_url"));
+    assert!(output.stderr.is_empty());
+    assert_eq!(std::fs::read(path.join("identity.json")).unwrap(), original);
+}
+
+#[test]
+fn cli_inspect_missing_state_never_creates_an_identity_or_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("not-created");
+    let output = inspect(&path);
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        json!({"worker_id":null,"organization_id":null,"certificate_expires_at":null})
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn cli_inspect_partial_enrollment_retains_pending_identity_without_exposing_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("node");
+    {
+        let store = ProtectedStore::open(&path).unwrap();
+        store
+            .write_json(
+                "enrollment-pending.json",
+                &json!({"private_key_pem":"PUBLIC_TEST_PENDING_SECRET"}),
+            )
+            .unwrap();
+    }
+    let original = std::fs::read(path.join("enrollment-pending.json")).unwrap();
+    let output = inspect(&path);
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        json!({"worker_id":null,"organization_id":null,"certificate_expires_at":null})
+    );
+    assert!(!path.join("identity.json").exists());
+    assert_eq!(
+        std::fs::read(path.join("enrollment-pending.json")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn cli_inspect_expired_identity_reports_public_expiry_but_does_not_reset_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("node");
+    {
+        let store = ProtectedStore::open(&path).unwrap();
+        store
+            .write_json("identity.json", &inspection_credentials(true))
+            .unwrap();
+    }
+    let original = std::fs::read(path.join("identity.json")).unwrap();
+    let output = inspect(&path);
+    assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let expiry =
+        chrono::DateTime::parse_from_rfc3339(value["certificate_expires_at"].as_str().unwrap())
+            .unwrap();
+    assert!(expiry < chrono::Utc::now());
+    assert_eq!(std::fs::read(path.join("identity.json")).unwrap(), original);
+}
+
+#[test]
+fn cli_inspect_corrupt_identity_fails_closed_without_echoing_secret_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("node");
+    {
+        let store = ProtectedStore::open(&path).unwrap();
+        store
+            .write_private(
+                "identity.json",
+                b"{\"private_key_pem\":\"PUBLIC_TEST_DO_NOT_ECHO\"}",
+            )
+            .unwrap();
+    }
+    let output = inspect(&path);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("PUBLIC_TEST_DO_NOT_ECHO"));
+    assert!(path.join("identity.json").exists());
+}
