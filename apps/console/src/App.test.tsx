@@ -2,10 +2,10 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
-import { ControlPlaneClient } from './api';
+import { ApiError, ControlPlaneClient } from './api';
 import { Overview } from './Overview';
 import { NetworkActivityPanel } from './NetworkActivityPanel';
-import { formatTrafficBytes, LiveNetworkFlow, trafficRates } from '@linklet/ui';
+import { formatTrafficBytes, LiveNetworkFlow, TrafficActivityChart, trafficRates } from '@linklet/ui';
 import type { TrafficSample } from '@linklet/ui';
 import type { Entity, Identity, Role } from './types';
 
@@ -36,6 +36,12 @@ async function signIn() {
   await user.type(screen.getByLabelText('Password'), 'Explicit-Test-Password');
   await user.click(screen.getByRole('button', { name: 'Sign in' }));
   return user;
+}
+
+async function navigateTo(user: ReturnType<typeof userEvent.setup>, name: 'People' | 'Workers') {
+  const navigation = within(screen.getByRole('navigation', { name: 'Console sections' }));
+  await user.click(navigation.getByText(name === 'People' ? 'Identity' : 'Network', { selector: 'summary', exact: true }));
+  await user.click(navigation.getByRole('button', { name }));
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -78,6 +84,31 @@ it('suppresses simulated traffic even when populated peers and positive rates re
   expect(screen.getByText('Traffic not measured in simulation')).toBeInTheDocument();
   expect(document.querySelector('.flow-pulse')).toBeNull();
   expect(screen.queryByRole('group', { name: 'Device to VPN flow diagram' })).not.toBeInTheDocument();
+});
+
+it('draws the activity curve only from supplied measured history and suppresses simulation history', () => {
+  const chart = render(<TrafficActivityChart points={[]} availability="waiting" />);
+  expect(document.querySelector('.traffic-chart-line')).toBeNull();
+  expect(screen.getByText('No measured history yet')).toBeInTheDocument();
+  chart.rerender(<TrafficActivityChart points={[{ at: 1000, rx: 1024, tx: 512 }, { at: 2000, rx: 2048, tx: 1024 }]} availability="live" />);
+  expect(document.querySelector('.traffic-chart-line')).not.toBeNull();
+  expect(screen.getByText('3 KB/s')).toBeInTheDocument();
+  chart.rerender(<TrafficActivityChart points={[{ at: 1000, rx: 1024, tx: 512 }]} availability="simulation" />);
+  expect(document.querySelector('.traffic-chart-point')).toBeNull();
+  expect(screen.getByText('Simulation does not measure traffic')).toBeInTheDocument();
+});
+
+it('explains an old backend in an on-demand notice instead of an oversized error panel', async () => {
+  const client = { request: vi.fn().mockRejectedValue(new ApiError(404, 'not_found', 'not rendered raw')) } as unknown as ControlPlaneClient;
+  render(<NetworkActivityPanel client={client} refreshVersion={0} onPermissionLost={vi.fn()} />);
+  await screen.findByText('Updates unavailable');
+  expect(document.querySelector('.network-activity-message')).toBeNull();
+  expect(screen.queryByText('not rendered raw')).not.toBeInTheDocument();
+  const explanation = screen.getByText(/running control plane needs an update/);
+  expect(explanation).not.toBeVisible();
+  await userEvent.click(screen.getByLabelText('About live traffic'));
+  expect(explanation).toBeVisible();
+  expect(document.querySelector('.flow-pulse')).toBeNull();
 });
 
 it('polls measured admin traffic, supports keyboard inspection, and stops animation on hidden or failed updates', async () => {
@@ -152,7 +183,7 @@ describe('Console identity and authorization', () => {
     await screen.findByRole('heading', { name: 'Operational Health' });
     expect(screen.getByText('Unmeasured')).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/not-rendered-access-token|not-rendered-refresh-token/);
-    await user.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'People' }));
+    await navigateTo(user, 'People');
     await screen.findByText('Test Member');
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
     expect(screen.getByText(/Auditor role:/)).toBeInTheDocument();
@@ -161,7 +192,7 @@ describe('Console identity and authorization', () => {
   it('uses the membership id for explicit user approval and waits for confirmation', async () => {
     const { fetch } = server({ rows: { users: [{ id: memberId, user_id: userId, display_name: 'Pending Member', email: 'member@example.test', email_verified: true, role: 'auditor', status: 'pending' }] } });
     render(<App client={new ControlPlaneClient()} />); const user = await signIn(); await screen.findByRole('heading', { name: 'Operational Health' });
-    await user.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'People' }));
+    await navigateTo(user, 'People');
     await user.click(await screen.findByRole('button', { name: 'Approve' }));
     expect(fetch.mock.calls.some(([, options]) => options.method === 'PATCH')).toBe(false);
     const dialog = screen.getByRole('dialog'); await user.click(within(dialog).getByRole('button', { name: 'Approve membership' }));
@@ -170,15 +201,15 @@ describe('Console identity and authorization', () => {
 
   it('does not grant operators user approval or token issuance controls', async () => {
     server({ role: 'operator' }); render(<App client={new ControlPlaneClient()} />); const user = await signIn(); await screen.findByRole('heading', { name: 'Operational Health' });
-    await user.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Workers' }));
+    await navigateTo(user, 'Workers');
     expect(screen.queryByRole('button', { name: 'Issue registration token' })).not.toBeInTheDocument();
-    await user.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'People' }));
+    await navigateTo(user, 'People');
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
   });
 
   it('shows issued worker tokens once and clears the view on close', async () => {
     server(); render(<App client={new ControlPlaneClient()} />); const user = await signIn(); await screen.findByRole('heading', { name: 'Operational Health' });
-    await user.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Workers' }));
+    await navigateTo(user, 'Workers');
     await user.click(screen.getByRole('button', { name: 'Issue registration token' }));
     await user.type(screen.getByLabelText('Enrollment name'), 'Test Worker');
     await user.click(screen.getByRole('button', { name: 'Issue token' }));

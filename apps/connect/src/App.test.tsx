@@ -27,13 +27,52 @@ describe('Connect trust and selection', () => {
     expect(screen.queryByRole('button', { name: 'Connect selection' })).not.toBeInTheDocument();
   });
 
-  it('shows unavailable live telemetry without illustrative or invented peer connections', () => {
+  it('shows unavailable live telemetry without invented native peer connections', () => {
     render(<App bridge={bridge({ available: false })} />);
     const flow = screen.getByRole('region', { name: 'Live network flow' });
     expect(within(flow).getByText('Live telemetry unavailable')).toBeInTheDocument();
-    expect(within(flow).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(flow).queryByRole('button', { name: /^Inspect / })).not.toBeInTheDocument();
     expect(flow.querySelector('.flow-pulse')).not.toBeInTheDocument();
     expect(screen.queryByText('Architectural illustration')).not.toBeInTheDocument();
+  });
+
+  it('composes a dominant live flow on the left and activity with compact real network widgets on the right', async () => {
+    const { container } = render(<App bridge={bridge()} />);
+    await screen.findByRole('checkbox', { name: 'Research tools in Research' });
+    const flow = screen.getByRole('region', { name: 'Live network flow' });
+    expect(flow.closest('.flow-overview')).not.toBeNull();
+    expect(flow.closest('.connect-widgets')).toBeNull();
+    expect(container.querySelector('.connect-identity-figure')).not.toBeInTheDocument();
+    expect(container.querySelector('.identity-panel')).not.toBeInTheDocument();
+    expect(container.querySelector('.connection-facts')).not.toBeInTheDocument();
+    expect(container.querySelector('.fact-card')).not.toBeInTheDocument();
+    expect(container.querySelector('.connect-widgets > .connect-activity-slot')).toHaveAttribute('data-sample-count', '0');
+    expect(container.querySelector('.connect-widgets > .connection-account')).toBeInTheDocument();
+    expect(container.querySelector('.connect-widgets > .catalog-panel .candidate-panel')).toBeInTheDocument();
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('uses the pill navigation without remounting draft selections or search state', async () => {
+    const native = bridge({}, { ...status, selected_configurations: ['configuration-one'] });
+    render(<App bridge={native} />); const user = userEvent.setup();
+    const operations = await screen.findByRole('checkbox', { name: 'Operations tools in Operations' });
+    await user.click(operations);
+    await user.click(screen.getByRole('button', { name: 'Networks' }));
+    expect(screen.getByRole('button', { name: 'Networks' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('region', { name: 'Authorized network catalog' })).toHaveFocus();
+    expect(screen.getByRole('region', { name: 'Live network flow' })).toBeInTheDocument();
+    expect(operations).toBeChecked();
+    await user.click(screen.getByLabelText('Search networks and configurations', { selector: 'summary' }));
+    await user.type(screen.getByRole('searchbox'), 'Operations');
+    await user.click(screen.getByRole('button', { name: 'Overview' }));
+    expect(screen.getByRole('region', { name: 'Connection overview' })).toHaveFocus();
+    expect(screen.getByRole('region', { name: 'Live network flow' })).toBeInTheDocument();
+    expect(screen.getByRole('searchbox')).toHaveValue('Operations');
+    expect(screen.getByRole('checkbox', { name: 'Operations tools in Operations' })).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(screen.getByRole('checkbox', { name: 'Operations tools in Operations' })).not.toBeChecked();
+    expect(native.select).not.toHaveBeenCalled(); expect(native.disconnect).not.toHaveBeenCalled();
   });
 
   it('validates login and never exposes service tokens, keys, or raw plans', async () => {
@@ -177,13 +216,15 @@ describe('Connect passive measured traffic', () => {
     expect(native.status).toHaveBeenCalledOnce(); expect(diagnostics).toHaveBeenCalledOnce();
     expect(flow.querySelectorAll('.flow-node')).toHaveLength(2);
     expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
-    expect(flow.querySelector('.live-flow-totals')).toHaveTextContent('Not measured');
+    expect(flow.querySelector('.flow-throughput')).not.toBeInTheDocument();
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '0');
     fireEvent.click(within(flow).getByRole('button', { name: 'Inspect Research' }));
     expect(flow).toHaveTextContent('Sent 2 KB / received 4 KB');
     await advance(4000);
     expect(diagnostics).toHaveBeenCalledTimes(2); expect(native.status).toHaveBeenCalledOnce();
     expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(2);
     expect(flow).toHaveTextContent('TX 512 B/s'); expect(flow).toHaveTextContent('RX 1 KB/s');
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '1');
     expect(native.select).not.toHaveBeenCalled();
     expect(screen.getByText('Applied configurations').nextElementSibling).toHaveTextContent('2');
   });
@@ -192,7 +233,7 @@ describe('Connect passive measured traffic', () => {
     ['counter epoch reset', () => measuredSample(12000, '20', '10', 'c1111111-1111-4111-8111-111111111111')],
     ['duplicate sample tick', () => measuredSample(8000, '12288', '8192')],
     ['decreased counter', () => measuredSample(12000, '20', '10')],
-  ] as const)('stops motion and returns rates to unmeasured after %s', async (_name, next) => {
+  ] as const)('stops motion and returns rates to unmeasured after %s', async (name, next) => {
     const diagnostics = vi.fn().mockImplementationOnce(async () => snapshot(measuredSample(4000)))
       .mockImplementationOnce(async () => snapshot(measuredSample(8000, '8192', '4096')))
       .mockImplementationOnce(async () => snapshot(next()));
@@ -202,8 +243,8 @@ describe('Connect passive measured traffic', () => {
     expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(2);
     await advance(4000);
     expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
-    expect(flow.querySelector('.live-flow-totals')).toHaveTextContent('Sampled transmitNot measured');
-    expect(flow.querySelector('.live-flow-totals')).toHaveTextContent('Sampled receiveNot measured');
+    expect(flow.querySelector('.flow-throughput')).not.toBeInTheDocument();
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', name === 'counter epoch reset' ? '0' : '1');
   });
 
   it.each([{ name: 'simulation', simulation: true, preview: false }, { name: 'development preview', simulation: false, preview: true }])('ignores populated native counters and peers in $name', async mode => {
@@ -217,6 +258,7 @@ describe('Connect passive measured traffic', () => {
     expect(within(flow).getByText('Traffic not measured in simulation', { exact: true })).toBeInTheDocument();
     expect(flow.querySelectorAll('.flow-node')).toHaveLength(0); expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
     expect(flow).not.toHaveTextContent(/\b0 B\b/);
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '0');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'View diagnostics' })); });
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).queryByRole('table')).not.toBeInTheDocument();
@@ -233,8 +275,10 @@ describe('Connect passive measured traffic', () => {
     hidden = true; act(() => { document.dispatchEvent(new Event('visibilitychange')); });
     expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
     await advance(16000); expect(diagnostics).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '1');
     hidden = false; await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
     expect(diagnostics).toHaveBeenCalledTimes(3); expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(2);
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '2');
   });
 
   it('expires animation after 30s even when the next diagnostics read hangs, without blocking Disconnect', async () => {
@@ -250,6 +294,7 @@ describe('Connect passive measured traffic', () => {
     expect(flow).toHaveTextContent('Traffic sample is stale');
     expect(screen.getByRole('heading', { name: 'Connected' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '1');
   });
 
   it('does not refresh stale reported receipt times merely by receiving the sample again', async () => {
@@ -259,7 +304,8 @@ describe('Connect passive measured traffic', () => {
     const flow = screen.getByRole('region', { name: 'Live network flow' });
     expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
     expect(flow).toHaveTextContent('Traffic sample is stale');
-    expect(flow.querySelector('.live-flow-totals')).toHaveTextContent('Not measured');
+    expect(flow.querySelector('.flow-throughput')).not.toBeInTheDocument();
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '0');
   });
 
   it('keeps telemetry failures separate from native status and backs off diagnostics reads', async () => {
@@ -287,6 +333,7 @@ describe('Connect passive measured traffic', () => {
     const flow = screen.getByRole('region', { name: 'Live network flow' });
     expect(within(flow).queryByText('Live updates')).not.toBeInTheDocument();
     expect(flow.querySelectorAll('.flow-pulse')).toHaveLength(0);
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '0');
     if (action === 'Apply candidate') {
       expect(native.select).toHaveBeenCalledWith(['configuration-one', 'configuration-two']);
       expect(screen.getByText('Applied configurations').nextElementSibling).toHaveTextContent('1');
@@ -295,5 +342,34 @@ describe('Connect passive measured traffic', () => {
       expect(action === 'Disconnect' ? native.disconnect : native.logout).toHaveBeenCalledOnce();
       expect(flow.querySelectorAll('.flow-node')).toHaveLength(0);
     }
+  });
+
+  it('caps history at 24 actual new samples and clears it when applied context changes', async () => {
+    let reads = 0;
+    const diagnostics = vi.fn().mockImplementation(async () => snapshot(measuredSample(++reads * 4000, String(reads * 4096), String(reads * 2048))));
+    const native = bridge({ diagnostics }, connectedStatus);
+    await mount(native);
+    await advance(4000);
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '0');
+    await advance(4000);
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '1');
+    await advance(96000);
+    expect(diagnostics).toHaveBeenCalledTimes(26);
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '24');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Disconnect' })); });
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '0');
+    expect(native.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('does not invent aggregate activity while a native peer has no previous rate sample', async () => {
+    const applied = { ...connectedStatus, selected_configurations: ['configuration-one', 'configuration-two'] };
+    const second = () => ({ ...measuredSample(8000, '8192', '4096'), peers: [measuredSample(8000, '8192', '4096').peers[0], { vpn_id: 'vpn-two', last_handshake_at: null, rx_bytes: '2048', tx_bytes: '1024' }] });
+    const third = () => ({ ...measuredSample(12000, '12288', '6144'), peers: [measuredSample(12000, '12288', '6144').peers[0], { vpn_id: 'vpn-two', last_handshake_at: null, rx_bytes: '3072', tx_bytes: '2048' }] });
+    const diagnostics = vi.fn().mockImplementationOnce(async () => snapshot(measuredSample(4000), applied))
+      .mockImplementationOnce(async () => snapshot(second(), applied)).mockImplementationOnce(async () => snapshot(third(), applied));
+    await mount(bridge({ diagnostics }, applied)); await advance(8000);
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '0');
+    await advance(4000);
+    expect(document.querySelector('.connect-activity-slot')).toHaveAttribute('data-sample-count', '1');
   });
 });

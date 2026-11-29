@@ -3,6 +3,8 @@ import type { ButtonHTMLAttributes, ReactNode, SVGProps } from 'react';
 
 export { LiveNetworkFlow, trafficRates, formatTrafficBytes, isTrafficSample } from './LiveNetworkFlow';
 export type { FlowNode, FlowLink, TrafficSample } from './LiveNetworkFlow';
+export { TrafficActivityChart } from './TrafficActivityChart';
+export type { TrafficActivityPoint } from './TrafficActivityChart';
 
 export function Brand({ product, compact = false }: { product?: string; compact?: boolean }) {
   return <div className={`brand ${compact ? 'brand-compact' : ''}`}>

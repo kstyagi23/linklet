@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { isTrafficSample, LiveNetworkFlow, trafficRates } from '@linklet/ui';
-import type { FlowLink, FlowNode, TrafficSample } from '@linklet/ui';
+import type { FlowLink, FlowNode, TrafficActivityPoint, TrafficSample } from '@linklet/ui';
 import { ApiError, ControlPlaneClient } from './api';
 import type { NetworkActivity } from './types';
 
@@ -14,7 +15,8 @@ function validActivity(value: NetworkActivity) {
   const vpns = new Set(value.vpns.map(vpn => vpn?.id));
   if (devices.size !== value.devices.length || vpns.size !== value.vpns.length || new Set(value.plans.map(plan => plan?.id)).size !== value.plans.length) return false;
   return value.vpns.every(vpn => vpn && text(vpn.id) && text(vpn.name) && text(vpn.worker_id) && text(vpn.status)
-      && (vpn.country_code === null || text(vpn.country_code)) && (vpn.city === null || text(vpn.city)))
+      && (vpn.country_code === null || typeof vpn.country_code === 'string' && vpn.country_code.length <= 80)
+      && (vpn.city === null || typeof vpn.city === 'string' && vpn.city.length <= 200))
     && value.plans.every(plan => plan && text(plan.id) && devices.has(plan.device_id) && Number.isSafeInteger(plan.revision) && plan.revision >= 0 && text(plan.status)
       && typeof plan.is_safe === 'boolean' && date(plan.lease_until) && Array.isArray(plan.vpn_ids) && plan.vpn_ids.length <= 16 && plan.vpn_ids.every(id => vpns.has(id))
       && Array.isArray(plan.selected_configurations) && plan.selected_configurations.length <= 64 && plan.selected_configurations.every(text))
@@ -24,12 +26,24 @@ function validActivity(value: NetworkActivity) {
 }
 
 type View = { data: NetworkActivity | null; rates: Map<string, { rxRate: number | null; txRate: number | null }>; receivedAt: number; error: string };
+export interface NetworkFlowView {
+  nodes: FlowNode[];
+  links: FlowLink[];
+  availability: 'live' | 'waiting' | 'unavailable';
+  sampleLabel: string;
+  description: string;
+  history: TrafficActivityPoint[];
+  issue: string;
+  truncated: boolean;
+}
 
-export function NetworkActivityPanel({ client, refreshVersion, onPermissionLost }: { client: ControlPlaneClient; refreshVersion: number; onPermissionLost: () => void }) {
+export function NetworkActivityPanel({ client, refreshVersion, onPermissionLost, children }: { client: ControlPlaneClient; refreshVersion: number; onPermissionLost: () => void; children?: (view: NetworkFlowView) => ReactNode }) {
   const [view, setView] = useState<View>({ data: null, rates: new Map(), receivedAt: 0, error: '' });
   const [clock, setClock] = useState(Date.now);
   const [visible, setVisible] = useState(() => !document.hidden);
   const previousSamples = useRef(new Map<string, TrafficSample>());
+  const historyEpoch = useRef('');
+  const [history, setHistory] = useState<TrafficActivityPoint[]>([]);
   const permissionLost = useEffectEvent(onPermissionLost);
 
   useEffect(() => {
@@ -60,6 +74,28 @@ export function NetworkActivityPanel({ client, refreshVersion, onPermissionLost 
           for (const [vpnId, rate] of trafficRates(previousSamples.current.get(device.id) ?? null, device.traffic)) rates.set(`${device.id}:${vpnId}`, rate);
           next.set(device.id, device.traffic);
         }
+        const epoch = [...next].map(([deviceId, sample]) => `${deviceId}:${sample.counter_epoch}`).sort().join('|');
+        const changedEpoch = epoch !== historyEpoch.current;
+        let rx = 0; let tx = 0; let at = 0; let measured = 0; let complete = true;
+        for (const device of data.devices) if (device.traffic) {
+          const sample = device.traffic;
+          const plan = data.plans.find(item => item.id === sample.plan_id && item.device_id === device.id);
+          const sampleAge = Date.parse(data.generated_at) - Date.parse(sample.received_at);
+          if (!plan?.lease_until || Date.parse(plan.lease_until) <= Date.parse(data.generated_at) || sampleAge < -5000 || sampleAge > 30_000) continue;
+          for (const peer of sample.peers) {
+            measured += 1;
+            const rate = rates.get(`${device.id}:${peer.vpn_id}`);
+            if (rate?.rxRate == null || rate.txRate == null) complete = false;
+            else { rx += rate.rxRate; tx += rate.txRate; at = Math.max(at, Date.parse(sample.sampled_at)); }
+          }
+        }
+        const point = measured && complete ? { at, rx, tx } : null;
+        setHistory(previous => {
+          if (changedEpoch) return point ? [point] : [];
+          if (!point || (previous.at(-1)?.at ?? 0) >= point.at) return previous;
+          return [...previous.slice(-23), point];
+        });
+        historyEpoch.current = epoch;
         previousSamples.current = next;
         const receivedAt = Date.now();
         setView({ data, rates, receivedAt, error: '' });
@@ -68,8 +104,11 @@ export function NetworkActivityPanel({ client, refreshVersion, onPermissionLost 
       } catch (error) {
         if (!active || request.signal.aborted) return;
         const denied = error instanceof ApiError && [401, 403].includes(error.status);
-        if (denied) previousSamples.current.clear();
-        setView(previous => ({ ...previous, ...(denied ? { data: null, rates: new Map() } : {}), error: denied ? 'Authorization changed. Live telemetry has been cleared.' : 'Live telemetry could not be refreshed. Last reported values are not current.' }));
+        if (denied) { previousSamples.current.clear(); historyEpoch.current = ''; setHistory([]); }
+        const message = denied ? 'Authorization changed. Live telemetry has been cleared.'
+          : error instanceof ApiError && error.status === 404 ? 'The running control plane needs an update. Apply its migrations and restart the updated backend to enable live telemetry.'
+          : 'Live telemetry is temporarily unavailable. Sampling will retry automatically.';
+        setView(previous => ({ ...previous, ...(denied ? { data: null, rates: new Map() } : {}), error: message }));
         delay = Math.min(60_000, delay * 2);
         if (error instanceof ApiError && error.status === 403) permissionLost();
       } finally {
@@ -115,9 +154,8 @@ export function NetworkActivityPanel({ client, refreshVersion, onPermissionLost 
     }
   }
   const sampleLabel = data ? `${current ? 'Feed refreshed' : 'Last feed snapshot'} ${new Date(data.generated_at).toLocaleTimeString()} / ${data.poll_after_seconds}s refresh` : 'Waiting for the authenticated telemetry feed.';
-  return <div className="network-activity-wrap"><LiveNetworkFlow nodes={nodes} links={links} availability={current ? 'live' : view.error || data ? 'unavailable' : 'waiting'} sampleLabel={sampleLabel}
-    description="Device-reported WireGuard traffic. Dashed strands are connection plans, not measured traffic. Resource reachability is separate." />
-    {view.error && <div className="network-activity-message" role="status">{view.error}</div>}
-    {data?.truncated && <p className="network-activity-coverage">Partial organization snapshot: the telemetry record limit was reached.</p>}
-  </div>;
+  const flow: NetworkFlowView = { nodes, links, availability: current ? 'live' : view.error || data ? 'unavailable' : 'waiting', sampleLabel,
+    description: view.error || 'Device-reported WireGuard traffic. Dashed lines are unmeasured plans; resource reachability is separate.', history, issue: view.error, truncated: !!data?.truncated };
+  if (children) return <>{children(flow)}</>;
+  return <LiveNetworkFlow nodes={nodes} links={links} availability={flow.availability} sampleLabel={sampleLabel} description={flow.description} />;
 }

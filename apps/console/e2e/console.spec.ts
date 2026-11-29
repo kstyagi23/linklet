@@ -40,14 +40,16 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 1000 }, { name: 
       vpns: [{ id: 'vpn-fixture', name: 'Studio network', worker_id: 'worker-amsterdam', status: 'active', endpoint: '192.0.2.1:51820', country_code: 'NL', city: 'Amsterdam', public_key_confirmed: true }],
     };
     let samples = 0;
+    const sampleStart = Date.now();
+    const deviceNames = ['Studio desktop', 'Research laptop', 'Build runner', 'Design desk', 'QA lab', 'Field laptop', 'Archive host', 'Engineering', 'Product team', 'Analytics', 'Operations host', 'Support desk'];
     const graphVpns = ['Studio network', 'Research cloud', 'Operations'].map((name, index) => ({ id: `graph-vpn-${index}`, name, worker_id: `graph-worker-${index}`, status: 'active', country_code: ['NL', 'DE', 'US'][index], city: ['Amsterdam', 'Frankfurt', 'Ashburn'][index] }));
     const graphSnapshot = () => {
       samples += 1;
-      const now = new Date().toISOString();
-      const plans = ['Studio desktop', 'Research laptop', 'Build runner'].map((_, index) => ({ id: `graph-plan-${index}`, device_id: `graph-device-${index}`, revision: 1, status: 'ready', is_safe: true, lease_until: new Date(Date.now() + 3_600_000).toISOString(), selected_configurations: [], vpn_ids: [graphVpns[index].id, graphVpns[(index + 1) % 3].id], previous_plan_id: null }));
-      const devices = ['Studio desktop', 'Research laptop', 'Build runner'].map((name, index) => ({ id: plans[index].device_id, name, platform: ['windows', 'macos', 'linux'][index], status: 'approved', last_seen_at: now, reported_state: 'connected',
-        traffic: { schema_version: 1, plan_id: plans[index].id, counter_epoch: `a000000${index}-1111-4111-8111-111111111111`, sampled_at: now, received_at: now, sample_tick_ms: samples * 10_000,
-          peers: plans[index].vpn_ids.map((vpn_id, peer) => ({ vpn_id, last_handshake_at: now, rx_bytes: String(samples * (peer + 1) * 1_048_576), tx_bytes: String(samples * (peer + 1) * 524_288) })) } }));
+      const now = new Date(sampleStart + (samples - 1) * 10_000).toISOString();
+      const plans = deviceNames.map((_, index) => ({ id: `graph-plan-${index}`, device_id: `graph-device-${index}`, revision: 1, status: 'ready', is_safe: true, lease_until: new Date(sampleStart + 3_600_000).toISOString(), selected_configurations: [], vpn_ids: [graphVpns[index % 3].id, graphVpns[(index + 1) % 3].id], previous_plan_id: null }));
+      const devices = deviceNames.map((name, index) => ({ id: plans[index].device_id, name, platform: ['windows', 'macos', 'linux'][index % 3], status: 'approved', last_seen_at: now, reported_state: 'connected',
+        traffic: { schema_version: 1, plan_id: plans[index].id, counter_epoch: `${index.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`, sampled_at: now, received_at: now, sample_tick_ms: samples * 10_000,
+          peers: plans[index].vpn_ids.map((vpn_id, peer) => ({ vpn_id, last_handshake_at: now, rx_bytes: String(samples ** 2 * (peer + 1) * 1_048_576), tx_bytes: String(samples ** 2 * (peer + 1) * 524_288) })) } }));
       return { schema_version: 1, generated_at: now, poll_after_seconds: 10, traffic_source: 'device_wireguard', reachability: 'unchecked', truncated: false, devices, vpns: graphVpns, plans };
     };
     // Public UI fixtures verify presentation only; the real-API smoke below remains separate.
@@ -67,23 +69,33 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 1000 }, { name: 
     await expect(page.getByText('Unmeasured', { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Live network flow', exact: true })).toBeVisible();
     await expect(page.getByText('Live updates', { exact: true })).toBeVisible();
-    await page.getByLabel('Inspect a connection').selectOption('device:graph-device-0');
-    await expect(page.locator('.flow-inspector')).toContainText('Device-reported peer');
+    await expect(page.locator('.console-sidebar')).toHaveCount(0);
+    await expect(page.locator('.overview-details')).not.toHaveAttribute('open');
     await expect(page.locator('.flow-pulse')).toHaveCount(0);
-    await page.clock.runFor(10_050);
-    await expect(page.locator('.flow-pulse')).toHaveCount(12);
+    await page.clock.runFor(20_050);
+    await expect(page.locator('.flow-pulse')).toHaveCount(48);
+    await expect(page.locator('.traffic-chart-line')).toHaveCount(1);
+    const bounds = await page.evaluate(() => { const frame = document.querySelector('.overview-flow-stage')!.getBoundingClientRect(); const plot = document.querySelector('.flow-canvas svg')!.getBoundingClientRect(); return { frameBottom: frame.bottom, plotBottom: plot.bottom }; });
+    expect(bounds.plotBottom).toBeLessThanOrEqual(bounds.frameBottom + 1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const accessibility = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
     expect(accessibility.violations.map(({ id, nodes }) => ({ id, targets: nodes.map(node => node.target) }))).toEqual([]);
     await page.screenshot({ path: testInfo.outputPath(`console-overview-${viewport.name}.png`), fullPage: true });
-    await page.getByRole('navigation').getByRole('button', { name: 'Workers' }).click();
+    await page.getByRole('region', { name: 'Live network flow', exact: true }).getByRole('button', { name: 'Inspect', exact: true }).click();
+    await page.getByLabel('Inspect a connection').selectOption('device:graph-device-0');
+    await expect(page.locator('.flow-inspector')).toContainText('Device-reported peer');
+    await expect(page.locator('.flow-inspect-control')).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath(`console-flow-inspector-${viewport.name}.png`), fullPage: true });
+    await page.getByRole('navigation').getByText('Network', { exact: true }).click();
+    await page.getByRole('navigation').getByRole('button', { name: 'Workers', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Workers', exact: true })).toBeVisible();
     await page.getByLabel('Search workers').fill('London');
     await expect(page.locator('tbody tr')).toHaveCount(1);
     await expect(page.getByText('Enforcement pending', { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath(`console-workers-${viewport.name}.png`), fullPage: true });
-    await page.getByRole('navigation').getByRole('button', { name: 'Resources' }).click();
+    await page.getByRole('navigation').getByText('Access', { exact: true }).click();
+    await page.getByRole('navigation').getByRole('button', { name: 'Resources', exact: true }).click();
     await page.getByRole('button', { name: 'Create resource', exact: true }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     const dialogAccessibility = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
@@ -103,7 +115,8 @@ test('Console authenticated real API smoke', async ({ page }) => {
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Operational Health' })).toBeVisible();
   await expect(page.getByText('Unmeasured', { exact: true })).toBeVisible();
-  await page.getByRole('navigation').getByRole('button', { name: 'Workers' }).click();
+  await page.getByRole('navigation').getByText('Network', { exact: true }).click();
+  await page.getByRole('navigation').getByRole('button', { name: 'Workers', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Workers', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
