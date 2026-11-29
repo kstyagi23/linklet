@@ -3,13 +3,22 @@
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.error import URLError
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import (
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+    urlopen,
+)
 
+import pytest
 from linklet_control.crypto import password_matches
 from linklet_control.db import Database
 from linklet_control.models import User
@@ -186,6 +195,108 @@ def test_actual_launcher_starts_dashboard_api_on_custom_ports_and_proxy_login(tm
             headers={"Content-Type": "application/json"},
         )
         with urlopen(request, timeout=3) as response:
+            assert json.loads(response.read())["access_token"]
+    finally:
+        if process.poll() is None:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            else:
+                process.terminate()
+        process.wait(timeout=20)
+        output.close()
+
+
+def test_actual_tls_launcher_accepts_http_redirects_and_browser_compatible_https(
+    tmp_path,
+):
+    _, settings = launch_setup(
+        tmp_path, "tls-owner@example.com", "launcher-browser-tls-password"
+    )
+    server_port, dashboard_port, worker_port = available_ports()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("LINKLET_")
+        and key not in {"CONDA_PREFIX", "INSECURE_PASS"}
+    }
+    command = [
+        sys.executable,
+        str(ROOT / "scripts/launch.py"),
+        "--environment",
+        "development",
+        "--self-signed",
+        "--no-install",
+        "--state-dir",
+        str(settings.state_dir),
+        "--database-url",
+        settings.database_url.get_secret_value(),
+        "--server-port",
+        str(server_port),
+        "--dashboard-port",
+        str(dashboard_port),
+        "--worker-port",
+        str(worker_port),
+    ]
+    output = (tmp_path / "tls-launch.log").open("wb")
+    process = subprocess.Popen(
+        command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT
+    )
+    dashboard_url = f"https://127.0.0.1:{dashboard_port}"
+    api_url = f"https://127.0.0.1:{server_port}"
+    try:
+        ca = settings.state_dir / "browser-tls/ca.pem"
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            assert process.poll() is None, (
+                "Isolated TLS launcher exited; log retained privately"
+            )
+            if ca.exists():
+                context = ssl.create_default_context(cafile=str(ca))
+                # This ECDSA-only TLS 1.2 path cannot negotiate the old Ed25519 listener.
+                context.minimum_version = ssl.TLSVersion.TLSv1_2
+                context.maximum_version = ssl.TLSVersion.TLSv1_2
+                context.set_ciphers("ECDHE-ECDSA-AES128-GCM-SHA256")
+                opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context))
+                try:
+                    with opener.open(
+                        dashboard_url + "/api/v1/meta", timeout=2
+                    ) as response:
+                        assert response.status == 200
+                    break
+                except (OSError, URLError):
+                    pass
+            time.sleep(0.2)
+        else:
+            raise AssertionError("Isolated TLS launcher did not become ready")
+
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+
+        http = build_opener(ProxyHandler({}), NoRedirect())
+        for secure_url in (dashboard_url + "/", api_url + "/readyz"):
+            with pytest.raises(HTTPError) as redirected:
+                http.open(secure_url.replace("https:", "http:", 1), timeout=3)
+            assert redirected.value.code == 308
+            assert redirected.value.headers["Location"] == secure_url
+            with opener.open(secure_url, timeout=3) as response:
+                assert response.status == 200
+        request = Request(
+            dashboard_url + "/api/v1/auth/login",
+            data=json.dumps(
+                {
+                    "email": "tls-owner@example.com",
+                    "password": "launcher-browser-tls-password",
+                }
+            ).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with opener.open(request, timeout=3) as response:
             assert json.loads(response.read())["access_token"]
     finally:
         if process.poll() is None:

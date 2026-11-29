@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import ExtendedKeyUsageOID
+from linklet_control.browser_tls import ensure_browser_tls
 from linklet_control.crypto import KeyStore, protect
 from linklet_control.settings import Settings
 
@@ -97,14 +98,20 @@ def ensure_listener(settings: Settings, hostnames: list[str]) -> bool:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hostname", action="append", default=[])
+    parser.add_argument("--browser-tls", action="store_true")
     args = parser.parse_args()
-    changed = ensure_listener(Settings(), args.hostname)
+    settings = Settings()
+    changed = ensure_listener(settings, args.hostname)
+    browser_changed = (
+        ensure_browser_tls(settings, args.hostname) if args.browser_tls else False
+    )
     print(
         json.dumps(
             {
                 "listener_certificate_updated": changed,
                 "ca_preserved": True,
                 "private_keys_preserved": True,
+                "browser_tls_updated": browser_changed,
             }
         )
     )

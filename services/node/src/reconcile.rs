@@ -538,7 +538,8 @@ impl<E: Executor, S: StateStore> Reconciler<E, S> {
     }
 
     fn links(&mut self) -> Result<BTreeMap<String, String>> {
-        let value = self.json(CommandSpec::new(Tool::Ip, ["-j", "link", "show"]))?;
+        // iproute2 only includes linkinfo/info_kind when details are requested.
+        let value = self.json(CommandSpec::new(Tool::Ip, ["-j", "-d", "link", "show"]))?;
         let mut links = BTreeMap::new();
         for link in value.as_array().ok_or(NodeError::InvalidResponse)? {
             let name = link
@@ -674,13 +675,25 @@ impl<E: Executor, S: StateStore> Reconciler<E, S> {
                 ],
             ))?;
         }
-        self.execute(CommandSpec::new(
-            Tool::Sysctl,
-            [
-                "-w",
-                &format!("net.ipv4.conf.{}.src_valid_mark=1", gateway.interface_name),
-            ],
-        ))?;
+        let mark_setting = format!("net.ipv4.conf.{}.src_valid_mark", gateway.interface_name);
+        let current = self.execute(CommandSpec::new(Tool::Sysctl, ["-n", &mark_setting]))?;
+        match current.text()?.trim() {
+            // Docker can set the namespace's default before /proc/sys is read-only;
+            // newly created interfaces inherit it without requiring a runtime write.
+            "1" => {}
+            "0" => {
+                self.execute(CommandSpec::new(
+                    Tool::Sysctl,
+                    ["-w", &format!("{mark_setting}=1")],
+                ))?;
+                let verified =
+                    self.execute(CommandSpec::new(Tool::Sysctl, ["-n", &mark_setting]))?;
+                if verified.text()?.trim() != "1" {
+                    return Err(NodeError::InvalidResponse);
+                }
+            }
+            _ => return Err(NodeError::InvalidResponse),
+        }
         self.ensure_rule(slot)?;
         let (private, public) = self.local_key(&gateway.vpn_id)?;
         let mut config = Zeroizing::new(format!(

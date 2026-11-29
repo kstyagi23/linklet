@@ -98,6 +98,51 @@ def test_docker_worker_uses_tls_and_reachable_host_urls():
     assert result["backend_url"] == "https://127.0.0.1:8080"
     assert result["server_url"] == "https://host.docker.internal:8080"
     assert result["worker_url"] == "https://host.docker.internal:8443"
+    assert result["public_api_url"] == "https://localhost:8080"
+
+
+def test_http_gateway_has_only_fixed_loopback_target_and_no_launcher_credentials():
+    module = launcher()
+    calls = []
+    supervisor = SimpleNamespace(
+        spawn=lambda command, env: calls.append((command, env))
+    )
+    module.spawn_http_gateway(
+        supervisor,
+        sys.executable,
+        "0.0.0.0",
+        8080,
+        "127.0.0.1",
+        18080,
+        "https://console.example.com:8080",
+        {
+            "PATH": "/trusted",
+            "LINKLET_DATABASE_URL": "sqlite:///private",
+            "LINKLET_LAUNCH_ADMIN_PASSWORD": "PUBLIC_TEST_PASSWORD",
+            "CUSTOM_ADMIN_PASSWORD": "PUBLIC_TEST_PASSWORD",
+            "INSECURE_PASS": "true",
+        },
+    )
+    command, env = calls[0]
+    assert command[command.index("--upstream-host") + 1] == "127.0.0.1"
+    assert command[command.index("--upstream-port") + 1] == "18080"
+    assert (
+        command[command.index("--https-origin") + 1]
+        == "https://console.example.com:8080"
+    )
+    assert env == {"PATH": "/trusted"}
+    assert "PUBLIC_TEST_PASSWORD" not in " ".join(command)
+
+
+def test_local_tls_upstream_ports_are_distinct_from_all_public_and_worker_ports():
+    module = launcher()
+    excluded = {5173, 8080, 8443}
+    first = module.loopback_port("127.0.0.1", excluded)
+    second = module.loopback_port("127.0.0.1", excluded)
+    assert first != second
+    assert first not in {5173, 8080, 8443}
+    assert second not in {5173, 8080, 8443}
+    assert first in excluded and second in excluded
 
 
 def test_port_collision_does_not_stop_existing_socket():

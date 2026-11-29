@@ -148,11 +148,15 @@ pub fn render_nft(
     let mut output = String::new();
     if table_exists {
         writeln!(output, "delete table inet {TABLE_NAME}").unwrap();
-    } else {
-        // An exclusive create prevents two fresh workers from racing an absent table.
-        writeln!(output, "create table inet {TABLE_NAME}").unwrap();
     }
-    writeln!(output, "table inet {TABLE_NAME} {{\n  comment \"{owner}\"\n  set managed_ifaces {{\n    type ifname").unwrap();
+    // Create exclusively with the comment in the same declaration. A later
+    // declaration of an existing table does not update its ownership metadata.
+    let declaration = if table_exists {
+        "table"
+    } else {
+        "create table"
+    };
+    writeln!(output, "{declaration} inet {TABLE_NAME} {{\n  comment \"{owner}\"\n  set managed_ifaces {{\n    type ifname").unwrap();
     if !interfaces.is_empty() {
         let names: Vec<_> = interfaces
             .iter()
@@ -316,9 +320,14 @@ pub fn emergency_deny(scope: &WorkerScope, table_exists: bool) -> Result<String>
     let prefix = if table_exists {
         "delete table inet linklet\n"
     } else {
-        "create table inet linklet\n"
+        ""
+    };
+    let declaration = if table_exists {
+        "table"
+    } else {
+        "create table"
     };
     Ok(format!(
-        "{prefix}table inet linklet {{\n  comment \"{owner}\"\n  chain input {{ type filter hook input priority -10; policy accept; iifname \"llwg*\" drop; }}\n  chain output {{ type filter hook output priority -10; policy accept; oifname \"llwg*\" drop; }}\n  chain forward {{ type filter hook forward priority -10; policy accept; iifname \"llwg*\" drop; oifname \"llwg*\" drop; }}\n}}\n"
+        "{prefix}{declaration} inet linklet {{\n  comment \"{owner}\"\n  chain input {{ type filter hook input priority -10; policy accept; iifname \"llwg*\" drop; }}\n  chain output {{ type filter hook output priority -10; policy accept; oifname \"llwg*\" drop; }}\n  chain forward {{ type filter hook forward priority -10; policy accept; iifname \"llwg*\" drop; oifname \"llwg*\" drop; }}\n}}\n"
     ))
 }

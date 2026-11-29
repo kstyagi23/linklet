@@ -47,6 +47,8 @@ If no owner exists and a password is not supplied, an interactive terminal recei
 
 The launcher checks dependency versions, ports, TLS requirements, startup material, and migrations before starting the API, mTLS worker listener, and built Console. It serves the dashboard and proxies API requests on the same origin, so host/port changes do not leave a hard-coded browser API URL. Ctrl+C stops only its owned processes.
 
+When HTTPS is enabled, HTTP requests on the **same dashboard/API ports** redirect to HTTPS; plaintext requests never receive a login form or API content. The default web certificate uses browser-compatible ECDSA with a separate public CA at `.linklet/console/browser-tls/ca.pem`. Existing worker CA/signing keys and worker identities are preserved. Trust only the displayed **public browser CA** on browser clients, or supply your own administered TLS certificate/key.
+
 | Flag | Purpose |
 |---|---|
 | `--host` | Bind API, worker listener, and dashboard to the specified IP or localhost |
@@ -79,9 +81,13 @@ Non-loopback development listeners use HTTPS. For example:
 .\launch.ps1 --host 0.0.0.0 --public-host localhost --server-port 8081 --dashboard-port 5174
 ```
 
-Trust the displayed **public** local CA certificate on clients, or supply an administered TLS certificate/key. Never distribute the private CA key. Native production requires POSIX protected storage, PostgreSQL, SMTP, MFA, and verified TLS; Windows production remains a Linux/container deployment, not an insecure native fallback.
+Trust the displayed **public browser CA** certificate on browser clients, or supply an administered TLS certificate/key. The worker CA in `ca.pem` remains separate. Never distribute either private CA key. Native production requires POSIX protected storage, PostgreSQL, SMTP, MFA, and verified TLS; Windows production remains a Linux/container deployment, not an insecure native fallback.
+
+Startup readiness verifies local services, not reachability from your browser's network. Non-loopback deployments also need the dashboard/API TCP ports allowed by host/cloud firewall rules for intended clients. The launcher advertises the public API URL and explicitly reports that external access has not been verified; an Azure NSG rule must target the correct destination ports and client source.
 
 `--wg` uses native Linux enforcement or a Linux Docker worker on Windows/macOS. Docker bridge mode needs a non-loopback host binding and verified `host.docker.internal` access; configure `--host 0.0.0.0 --public-host localhost` and the actual `--wg-endpoint` as needed. Native Linux requires root-authorized worker/system operations, systemd supervision, kernel WireGuard, and forwarding. Only the worker is elevated. Docker/virtualization installation may require explicit license/privilege approval or reboot; failure never falls back to fake connectivity. Existing WireGuard tunnels/firewall tables are not adopted or overwritten.
+
+If another service owns UDP `51820`, choose an unused port and set both `--wg-port 51821` and `--wg-endpoint your-host:51821`; allow that UDP port in the host/cloud firewall for remote clients. Docker forwarding and source-mark defaults are scoped to its isolated network namespace, without `--privileged`. The Node image uses Debian Trixie's nftables because older Bookworm JSON output omits the table comments needed for ownership verification.
 
 ### Manual Setup
 

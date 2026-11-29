@@ -58,6 +58,7 @@ class Runner:
         self.forwarding = "1"
         self.systemd_running = True
         self.kernel_wireguard = True
+        self.nft_check_failure = False
         self.linux_engine = True
         self.image_tools = True
         self.tls_valid = True
@@ -250,7 +251,14 @@ class Runner:
                     return self.result(argv, self.forwarding + "\n")
                 if tool.endswith("/nft"):
                     assert kwargs["input"] == self.module._NFT_CHECK
-                    return self.result(argv, "")
+                    return self.result(
+                        argv,
+                        "",
+                        code=1 if self.nft_check_failure else 0,
+                        stderr="syntax error " + TOKEN
+                        if self.nft_check_failure
+                        else "",
+                    )
                 pytest.fail(f"Unexpected Docker probe {tool}")
             if argv[-1] == "diagnose":
                 return self.result(
@@ -452,6 +460,7 @@ def test_docker_foreground_bridge_tls_production_and_owned_stop(
     assert "--network=bridge" in command and "--cap-add=NET_ADMIN" in command
     assert "--publish" in command and "51820:51820/udp" in command
     assert "--sysctl" in command and "net.ipv4.ip_forward=1" in command
+    assert "net.ipv4.conf.default.src_valid_mark=1" in command
     assert (
         "--detach" not in command
         and "-d" not in command
@@ -820,6 +829,40 @@ def test_native_non_systemd_runtime_is_actionable(setup, monkeypatch):
         error.value
     )
     assert not runner.operations("enroll")
+
+
+@pytest.mark.parametrize("backend", ["native", "docker"])
+def test_nftables_probe_delimits_rule_and_nested_chain(setup, monkeypatch, backend):
+    _, options, _, runner = setup
+    options["worker_backend"] = backend
+    if backend == "native":
+        native(setup, monkeypatch)
+    prepare(setup)
+    checks = [
+        kwargs["input"]
+        for argv, kwargs in runner.calls
+        if "--check" in argv and "--file" in argv
+    ]
+    assert checks == [
+        """table inet linklet_launcher_probe {
+    chain probe {
+        counter
+    }
+}
+"""
+    ]
+
+
+def test_docker_nftables_failure_is_specific_and_does_not_echo_output(setup, capsys):
+    worker, _, _, runner = setup
+    runner.nft_check_failure = True
+    with pytest.raises(worker.LocalWorkerError) as error:
+        prepare(setup)
+    assert error.value.code == "docker_nftables_preflight_failed"
+    assert "probe syntax" in str(error.value) and TOKEN not in str(error.value)
+    assert not runner.operations("launcher-worker-token")
+    assert not runner.operations("enroll") and not runner.operations("stop")
+    assert capsys.readouterr() == ("", "")
 
 
 @pytest.mark.parametrize(

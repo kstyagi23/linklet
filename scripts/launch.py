@@ -133,7 +133,7 @@ def parser():
     result.add_argument(
         "--self-signed",
         action="store_true",
-        help="Explicitly use the local CA for HTTPS; clients must trust its public certificate",
+        help="Explicitly use the local browser CA for HTTPS; clients must trust its public certificate",
     )
     result.add_argument(
         "--api-ca",
@@ -381,6 +381,9 @@ def validate(args) -> dict:
         "connect_host": connect_host,
         "public_host": public_host,
         "public_url": public_url,
+        "public_api_url": origin(
+            "https" if tls else "http", public_host, args.server_port
+        ),
         "tls": tls,
         "worker_backend": backend,
         "worker_url": worker_url,
@@ -404,6 +407,51 @@ def check_ports(host: str, numbers: list[int]):
                     "port_unavailable",
                     f"Port {number} is unavailable on the selected host; no existing process will be stopped",
                 ) from None
+
+
+def loopback_port(host: str, excluded: set[int]) -> int:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    for _ in range(20):
+        with socket.socket(family) as listener:
+            listener.bind((host, 0))
+            number = listener.getsockname()[1]
+        if number not in excluded:
+            excluded.add(number)
+            return number
+    raise LaunchError(
+        "port_unavailable", "Could not reserve a distinct local TLS upstream port"
+    )
+
+
+def spawn_http_gateway(
+    supervisor, python, host, number, upstream_host, upstream_port, public_origin, env
+):
+    public_env = {
+        name: value
+        for name, value in env.items()
+        if not name.upper().startswith("LINKLET_")
+        and name.upper() != "INSECURE_PASS"
+        and not re.search(
+            r"PASSWORD|TOKEN|SECRET|CREDENTIAL|(?:^|_)KEY(?:$|_)", name, re.I
+        )
+    }
+    supervisor.spawn(
+        [
+            python,
+            str(ROOT / "scripts/http_gateway.py"),
+            "--host",
+            host,
+            "--port",
+            str(number),
+            "--upstream-host",
+            upstream_host,
+            "--upstream-port",
+            str(upstream_port),
+            "--https-origin",
+            public_origin,
+        ],
+        public_env,
+    )
 
 
 def run(
@@ -780,6 +828,7 @@ def main() -> int:
                 python,
                 str(ROOT / "scripts/launch_crypto.py"),
                 *[part for name in sorted(hostnames) for part in ("--hostname", name)],
+                *(["--browser-tls"] if options["tls"] and not args.tls_cert else []),
             ],
             env=env,
             capture_output=True,
@@ -869,20 +918,23 @@ def main() -> int:
             cargo_path=dependencies.get("cargo_path"),
             docker_path=dependencies.get("docker_path"),
         )
+        tls_directory = (
+            state / "browser-tls" if options["tls"] and not args.tls_cert else state
+        )
         certificate = (
             args.tls_cert.expanduser().resolve()
             if args.tls_cert
-            else state / "listener.pem"
+            else tls_directory / "listener.pem"
         )
         key = (
             args.tls_key.expanduser().resolve()
             if args.tls_key
-            else state / "listener-key.pem"
+            else tls_directory / "listener-key.pem"
         )
         api_ca = (
             args.api_ca.expanduser().resolve()
             if args.api_ca
-            else state / "ca.pem"
+            else tls_directory / "ca.pem"
             if not args.tls_cert
             else None
         )
@@ -930,16 +982,34 @@ def main() -> int:
             return 0
         signal.signal(signal.SIGINT, lambda *_: setattr(supervisor, "stopped", True))
         signal.signal(signal.SIGTERM, lambda *_: setattr(supervisor, "stopped", True))
+        loopback_host = "::1" if ":" in options["host"] else "127.0.0.1"
+        reserved_ports = {args.server_port, args.dashboard_port, args.worker_port}
+        api_port = (
+            loopback_port(loopback_host, reserved_ports)
+            if options["tls"]
+            else args.server_port
+        )
         server_args = [
             "serve",
             "--host",
-            options["host"],
+            loopback_host if options["tls"] else options["host"],
             "--port",
-            str(args.server_port),
+            str(api_port),
         ]
         if options["tls"]:
             server_args.extend(["--tls-cert", str(certificate), "--tls-key", str(key)])
         supervisor.spawn([python, "-m", "linklet_control.cli", *server_args], env)
+        if options["tls"]:
+            spawn_http_gateway(
+                supervisor,
+                python,
+                options["host"],
+                args.server_port,
+                loopback_host,
+                api_port,
+                options["public_api_url"],
+                env,
+            )
         supervisor.wait_http(
             options["backend_url"] + "/readyz",
             api_ca if options["tls"] else None,
@@ -1010,13 +1080,18 @@ def main() -> int:
             )
             return 0
         if not args.api_only:
+            dashboard_port = (
+                loopback_port(loopback_host, reserved_ports)
+                if options["tls"]
+                else args.dashboard_port
+            )
             dashboard_args = [
                 python,
                 str(ROOT / "scripts/dashboard_server.py"),
                 "--host",
-                options["host"],
+                loopback_host if options["tls"] else options["host"],
                 "--port",
-                str(args.dashboard_port),
+                str(dashboard_port),
                 "--root",
                 str(ROOT / "apps/console/dist"),
                 "--backend",
@@ -1034,6 +1109,17 @@ def main() -> int:
                 if not name.startswith("LINKLET_") and name != "INSECURE_PASS"
             }
             supervisor.spawn(dashboard_args, frontend_env)
+            if options["tls"]:
+                spawn_http_gateway(
+                    supervisor,
+                    python,
+                    options["host"],
+                    args.dashboard_port,
+                    loopback_host,
+                    dashboard_port,
+                    options["public_url"],
+                    env,
+                )
             supervisor.wait_http(
                 origin(
                     "https" if options["tls"] else "http",
@@ -1044,8 +1130,24 @@ def main() -> int:
                 api_ca if options["tls"] else None,
                 args.startup_timeout,
             )
-        print(f"Linklet Console: {options['public_url']}")
-        print(f"API: {options['backend_url']} | worker mTLS: {options['worker_url']}")
+        if not args.api_only:
+            print(f"Linklet Console: {options['public_url']}")
+        print(
+            f"API: {options['public_api_url']} | worker mTLS: {options['worker_url']}"
+        )
+        ports = [args.server_port] + ([] if args.api_only else [args.dashboard_port])
+        if options["tls"]:
+            print(
+                f"HTTP on TCP ports {', '.join(map(str, ports))} redirects to HTTPS on the same ports."
+            )
+        if not ipaddress.ip_address(options["host"]).is_loopback:
+            print(
+                f"External access is NOT verified. Allow TCP {', '.join(map(str, ports))} in host/cloud firewalls for intended clients."
+            )
+            if args.wg:
+                print(
+                    f"Remote WireGuard clients also require UDP {args.wg_listen_port}."
+                )
         print(
             f"Default admin: {admin['email']} | MFA: {'enabled' if admin['mfa_enabled'] else 'disabled'}"
         )
@@ -1055,7 +1157,7 @@ def main() -> int:
             )
         if options["tls"] and not args.tls_cert:
             print(
-                f"HTTPS uses the local CA; clients must trust its PUBLIC certificate: {state / 'ca.pem'}"
+                f"HTTPS uses the local browser CA; clients must trust its PUBLIC certificate: {api_ca}"
             )
         print("Ctrl+C stops only the processes owned by this launcher.", flush=True)
         if args.open_browser and not args.api_only:

@@ -8,7 +8,9 @@ COPY apps/connect/src-tauri apps/connect/src-tauri
 COPY packages/contracts packages/contracts
 RUN cargo build --release --locked -p linklet-node
 
-FROM debian:bookworm-slim
+# Bookworm's nftables 1.0.6 omits table comments from JSON, breaking the
+# Node's fail-closed firewall ownership checks. Trixie exposes this metadata.
+FROM debian:trixie-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates wireguard-tools iproute2 nftables procps \
     && rm -rf /var/lib/apt/lists/* \

@@ -147,6 +147,7 @@ struct Gateway {
     listen_port: String,
     peers: BTreeMap<String, String>,
     addresses: Vec<String>,
+    src_valid_mark: bool,
 }
 struct Record {
     tool: Tool,
@@ -166,6 +167,8 @@ struct ModelExecutor {
     fail: Option<(Tool, String)>,
     fail_mutations: bool,
     forwarding: bool,
+    default_src_valid_mark: bool,
+    sysctls_read_only: bool,
     generated: u8,
 }
 impl ModelExecutor {
@@ -183,6 +186,8 @@ impl ModelExecutor {
             fail: None,
             fail_mutations: false,
             forwarding: true,
+            default_src_valid_mark: false,
+            sysctls_read_only: false,
             generated: 40,
         }
     }
@@ -249,7 +254,35 @@ impl Executor for ModelExecutor {
             });
         }
         match command.tool {
-            Tool::Sysctl => Self::text(if self.forwarding { "1\n" } else { "0\n" }),
+            Tool::Sysctl => {
+                if args == &["-n", "net.ipv4.ip_forward"] {
+                    return Self::text(if self.forwarding { "1\n" } else { "0\n" });
+                }
+                let (setting, write) = if args[0] == "-w" {
+                    (args[1].strip_suffix("=1").unwrap(), true)
+                } else {
+                    assert_eq!(args[0], "-n");
+                    (args[1].as_str(), false)
+                };
+                let interface = setting
+                    .strip_prefix("net.ipv4.conf.")
+                    .and_then(|setting| setting.strip_suffix(".src_valid_mark"))
+                    .expect("only per-interface source mark sysctls may be changed");
+                if write {
+                    if self.sysctls_read_only {
+                        return Err(NodeError::Tool {
+                            tool: Tool::Sysctl,
+                            reason: ToolFailure::Exit,
+                        });
+                    }
+                    self.links.get_mut(interface).unwrap().src_valid_mark = true;
+                }
+                Self::text(if self.links[interface].src_valid_mark {
+                    "1\n"
+                } else {
+                    "0\n"
+                })
+            }
             Tool::Nft => {
                 if args == &["-j", "list", "tables"] {
                     return Self::json(
@@ -316,11 +349,17 @@ impl Executor for ModelExecutor {
                 _ => panic!("unexpected wg operation"),
             },
             Tool::Ip => {
-                if args == &["-j", "link", "show"] {
+                if args == &["-j", "link", "show"] || args == &["-j", "-d", "link", "show"] {
                     return Self::json(json!(
                         self.links
                             .keys()
-                            .map(|name| json!({"ifname":name,"linkinfo":{"info_kind":"wireguard"}}))
+                            .map(|name| {
+                                if args.contains(&"-d".into()) {
+                                    json!({"ifname":name,"linkinfo":{"info_kind":"wireguard"}})
+                                } else {
+                                    json!({"ifname":name})
+                                }
+                            })
                             .collect::<Vec<_>>()
                     ));
                 }
@@ -374,7 +413,13 @@ impl Executor for ModelExecutor {
                 } else if args.first().is_some_and(|arg| arg == "link") {
                     let interface = Self::value(args, "dev");
                     if args[1] == "add" {
-                        self.links.insert(interface, Gateway::default());
+                        self.links.insert(
+                            interface,
+                            Gateway {
+                                src_valid_mark: self.default_src_valid_mark,
+                                ..Gateway::default()
+                            },
+                        );
                     } else if args[1] == "delete" {
                         self.links.remove(&interface);
                     }
@@ -475,6 +520,19 @@ fn nft_does_not_open_worker_management_ingress_or_flush_unrelated_tables() {
     assert!(batch.contains("iifname \"llwg*\" drop"));
     assert!(batch.contains("oifname \"llwg*\" drop"));
     assert!(!batch.contains("udp dport 51820 accept"));
+}
+
+#[test]
+fn exclusive_firewall_creation_includes_ownership_comment() {
+    let owner = table_owner_comment(&scope()).unwrap();
+    let expected = format!("create table inet linklet {{\n  comment \"{owner}\"\n");
+    for batch in [
+        render_nft(None, &[], &NetworkPolicy::default(), &scope(), now(), false).unwrap(),
+        emergency_deny(&scope(), false).unwrap(),
+    ] {
+        assert!(batch.starts_with(&expected));
+        assert_eq!(batch.matches("table inet linklet").count(), 1);
+    }
 }
 
 #[test]
@@ -900,6 +958,71 @@ fn forwarding_is_never_globally_enabled_by_worker() {
             .any(|r| r.tool == Tool::Sysctl && r.args.iter().any(|arg| arg.contains('=')))
     );
     assert_eq!(engine.applied_revision(), 0);
+}
+
+#[test]
+fn inherited_source_mark_supports_read_only_docker_sysctls() {
+    let mut engine = engine();
+    engine.executor_mut().default_src_valid_mark = true;
+    engine.executor_mut().sysctls_read_only = true;
+    engine.reconcile(state(1), now()).unwrap();
+    engine.reconcile(state(1), now()).unwrap();
+    assert_eq!(engine.applied_revision(), 1);
+    assert!(engine.executor().records.iter().any(|record| {
+        record.tool == Tool::Sysctl && record.args == ["-n", "net.ipv4.conf.llwg0.src_valid_mark"]
+    }));
+    assert!(!engine.executor().records.iter().any(|record| {
+        record.tool == Tool::Sysctl && record.args.first().is_some_and(|arg| arg == "-w")
+    }));
+    engine.shutdown(now()).unwrap();
+    assert!(engine.executor().links.is_empty());
+}
+
+#[test]
+fn native_source_mark_is_enabled_and_verified_only_on_owned_interface() {
+    let mut engine = engine();
+    engine.reconcile(state(1), now()).unwrap();
+    let settings: Vec<_> = engine
+        .executor()
+        .records
+        .iter()
+        .filter(|record| {
+            record.tool == Tool::Sysctl
+                && record.args.iter().any(|arg| arg.contains("src_valid_mark"))
+        })
+        .map(|record| record.args.clone())
+        .collect();
+    assert_eq!(
+        settings,
+        [
+            vec![
+                "-n".to_owned(),
+                "net.ipv4.conf.llwg0.src_valid_mark".to_owned()
+            ],
+            vec![
+                "-w".to_owned(),
+                "net.ipv4.conf.llwg0.src_valid_mark=1".to_owned(),
+            ],
+            vec![
+                "-n".to_owned(),
+                "net.ipv4.conf.llwg0.src_valid_mark".to_owned()
+            ],
+        ]
+    );
+}
+
+#[test]
+fn source_mark_write_failure_rolls_back_owned_wireguard_interface() {
+    let mut engine = engine();
+    engine.executor_mut().sysctls_read_only = true;
+    assert_eq!(
+        engine.reconcile(state(1), now()).unwrap_err().code(),
+        "network_tool_failed"
+    );
+    assert_eq!(engine.applied_revision(), 0);
+    assert!(engine.executor().links.is_empty());
+    assert!(engine.executor().routes.is_empty());
+    assert!(engine.executor().rules.is_empty());
 }
 
 #[test]

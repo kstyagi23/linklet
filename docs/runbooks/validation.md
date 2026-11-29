@@ -65,3 +65,46 @@ The follow-up `INSECURE_PASS=true` / `1` option relaxes only development bootstr
 - Ruff lint/format and diff whitespace checks passed. Bash/PowerShell wrapper syntax and quoting tests passed. Bash invocation is documented because executable Git mode has not been changed or staged.
 
 Dependency downloads, OS installers, sudo/systemd, and Docker worker operations were mocked. No real local WireGuard interface, root worker service, Docker engine, or installer was activated on this Windows host. Real Linux/macOS networking and native installer qualification remain required. Existing personal/company tunnels were left untouched.
+
+## Docker Launcher Follow-Up (28 November 2026)
+
+Actual Linux Docker execution exposed failures hidden by the mocked tooling suite:
+
+- The launcher nftables probe lacked statement/block terminators. It now uses valid multiline syntax and reports a specific, secret-safe nftables preflight error.
+- Bookworm's nftables 1.0.6 omitted table ownership comments from JSON. The Node runtime image now uses Debian Trixie, verified with nftables 1.1.3.
+- Creating an empty table before declaring its comment caused nftables to ignore that comment. Normal and emergency firewall creation now include ownership metadata in the exclusive creation itself.
+- Interface ownership inspection now requests `ip -j -d` so WireGuard type metadata is present.
+- Docker configures `net.ipv4.conf.default.src_valid_mark=1` inside the disposable container namespace. Node verifies inherited per-interface settings without writing to read-only `/proc/sys`; native workers still enable and verify an unset setting on their owned interface.
+
+Verification on Ubuntu 24.04.4, Docker 29.6.1, and kernel 6.17.0-1018-azure:
+
+- Complete tooling suite: **236 passed, 14 platform-specific/opt-in skips**, including actual isolated administrator/setup/dashboard integration.
+- Node/core Rust suites: **112 passed, 2 privileged packet/namespace tests explicitly ignored**. Rustfmt and Clippy (`-D warnings`) passed.
+- Explicitly enabled real Docker regressions: **3 passed**, checking probe syntax, JSON ownership metadata, rendered exclusive table creation, WireGuard interface details, and source-mark inheritance.
+- Full development launcher: verified API and dashboard HTTPS `200`, real outbound worker control, a confirmed server public key, and applied revision `2` equal to desired revision `2`. A second startup reused the same worker, gateway, and WireGuard public key. Verification processes were stopped cleanly; protected identity/state were preserved.
+- An existing Pangolin/Gerbil container owned UDP `51820` and remained untouched. With explicit operator approval, Linklet used `--wg-port 51821 --wg-endpoint <public-host>:51821`.
+
+To run the opt-in Docker regressions from a shell authorized to use a **local Linux Docker engine**, first build the repository image and supply its immutable ID:
+
+```bash
+docker build -f deploy/docker/node.Dockerfile -t linklet-node-runtime-test .
+export LINKLET_RUN_DOCKER_TESTS=1
+export LINKLET_TEST_NODE_IMAGE="$(docker image inspect linklet-node-runtime-test --format '{{.Id}}')"
+uv run --project services/control-plane pytest -q tests/tooling/test_docker_worker_runtime.py
+```
+
+These probes use isolated, short-lived network namespaces with no host state mounts, no host networking, and no `--privileged`. Remote Docker engines are rejected. No client peer/grant or remote packet path was tested; cloud/host firewall access to the selected UDP port and full packet-level qualification remain separate operator tasks.
+
+## Browser Access And HTTP Upgrade Follow-Up (29 November 2026)
+
+Local Python HTTPS readiness was not sufficient for browser acceptance. The generated Ed25519 web certificate could not negotiate an ECDSA/RSA-only browser-style TLS handshake, and HTTP sent to the TLS-only ports was reset rather than redirected.
+
+- Browser HTTPS now uses a separate managed ECDSA P-256 CA and listener under `browser-tls/`. The existing worker CA, signing/MFA keys, worker listener key, worker identity, gateway, and WireGuard public key remain unchanged.
+- Both application ports accept HTTP and HTTPS: HTTP returns a fixed-origin `308` upgrade, while TLS is passed through to loopback-only application listeners. HTTP bodies are never forwarded, caller-supplied Host headers cannot choose the redirect target, connection/header limits are enforced, and the worker port remains mandatory-mTLS only.
+- The API banner now shows its public origin rather than the loopback health-check address. Non-loopback launches explicitly state that external access is not verified and identify the TCP/UDP firewall requirements.
+- Complete tooling suite after this change: **266 passed, 14 platform-specific/opt-in skips**. New coverage includes HTTP redirects, credential non-forwarding, TLS trust and half-close behavior, stalled clients, fixed loopback targets, ECDSA browser compatibility, identity/key preservation, and a real HTTPS launcher/proxy-login integration.
+- Backend regression selection: **190 passing tests, 1 PostgreSQL-only skip**. The isolated wheel/installed-CLI test was rerun successfully after adding the active Conda `uv` executable to the test subprocess PATH.
+- The operator-approved live restart verified **HTTP `308` and browser-compatible HTTPS `200`** on both configured public-IP ports, with worker desired/applied revision `2` and unchanged identity/key fingerprints. An independent fetch reached HTTPS and reported only an untrusted local-CA error, not a connection failure.
+- The operator confirmed that opening the HTTP Console URL upgraded to HTTPS and displayed the login page. The remaining certificate warning is expected until the client trusts the new public browser CA. Only a public CA certificate was exported for transfer via SSH; no private keys were exported.
+
+Browser clients must trust the **public** `browser-tls/ca.pem` certificate via a trusted channel (for example SSH), or use an administered certificate. The original `ca.pem` remains the worker trust anchor. Do not distribute private keys, disable certificate verification in the launcher, or interpret local readiness as proof that every remote client network is allowed.

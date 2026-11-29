@@ -40,7 +40,13 @@ _IDENTITY_FIELDS = {"worker_id", "organization_id", "certificate_expires_at"}
 _INSTANCE_LABEL = "com.linklet.launcher.instance-id"
 _ORGANIZATION_LABEL = "com.linklet.launcher.organization-id"
 _NODE_STATE = "/var/lib/linklet-node"
-_NFT_CHECK = "table inet linklet_launcher_probe { chain probe { counter } }\n"
+# Newlines terminate both the rule and the nested chain declaration in nft syntax.
+_NFT_CHECK = """table inet linklet_launcher_probe {
+    chain probe {
+        counter
+    }
+}
+"""
 _HOST_ENV = {
     "PATH",
     "HOME",
@@ -1045,6 +1051,11 @@ def _docker_failure(result, stage: str) -> LocalWorkerError:
             "docker_kernel_wireguard_unavailable",
             "The Docker Linux host/VM kernel lacks usable WireGuard. Enable supported kernel/runtime capabilities explicitly; wireguard-go or a Windows firewall is not substituted.",
         )
+    if stage == "nftables":
+        return LocalWorkerError(
+            "docker_nftables_preflight_failed",
+            "The isolated nftables rules check failed. Verify the launcher probe syntax and Linux runtime nftables support; no host firewall rules were changed.",
+        )
     if stage == "egress":
         return LocalWorkerError(
             "invalid_egress_interface",
@@ -1091,6 +1102,8 @@ def _docker_probe(
         "--read-only",
         "--sysctl",
         "net.ipv4.ip_forward=1",
+        "--sysctl",
+        "net.ipv4.conf.default.src_valid_mark=1",
         "--label",
         f"{_INSTANCE_LABEL}={ctx['instance']}",
         "--label",
@@ -1265,7 +1278,15 @@ def _prepare_docker(ctx: dict) -> list[str]:
             "wireguard",
             stage="kernel",
         )
-        _docker_probe(ctx, "/usr/sbin/nft", "--check", "--file", "-", input=_NFT_CHECK)
+        _docker_probe(
+            ctx,
+            "/usr/sbin/nft",
+            "--check",
+            "--file",
+            "-",
+            input=_NFT_CHECK,
+            stage="nftables",
+        )
         forwarding = _docker_probe(ctx, "/usr/sbin/sysctl", "-n", "net.ipv4.ip_forward")
         if forwarding.stdout.strip() != "1":
             raise LocalWorkerError(
@@ -1597,6 +1618,8 @@ def prepare_local_worker(
                 "--cap-add=NET_ADMIN",
                 "--sysctl",
                 "net.ipv4.ip_forward=1",
+                "--sysctl",
+                "net.ipv4.conf.default.src_valid_mark=1",
                 "--publish",
                 f"{ctx['port']}:{ctx['port']}/udp",
             ]
